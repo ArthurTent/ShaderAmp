@@ -192,7 +192,7 @@ void main() {
 }
 `;
 
-export const BUILTIN_TRANSITION_FRAGMENT_SHADER = `
+export const BUILTIN_TRANSITION_FRAGMENT_SHADER =  /* wgsl */`
 varying vec2 vUv;
 uniform sampler2D iChannelFrom;
 uniform sampler2D iChannelTo;

@@ -32,17 +32,26 @@ import {
     Camera
 } from "three";
 import { fetchFragmentShader, getShaderLoadIdentity } from '@src/helpers/shaderActions';
-import { getEditedShader } from '@src/helpers/shaderStorage';
+import { getEditedShader, SETTINGS_APPLY_GLITCH_LAYER, SETTINGS_GLITCH_LAYER_SIZE } from '@src/helpers/shaderStorage';
 import { getImageBlobDB, getVideoBlobDB, getCubemapFacesDB } from '@src/storage/shaderDB';
 import { channelRefToImageId, isCustomImageRef } from '@src/helpers/customImageStorage';
 import { channelRefToVideoId, isCustomVideoRef, isBundledVideoRef } from '@src/helpers/customVideoStorage';
 import { channelRefToCubemapId, isCustomCubemapRef } from '@src/helpers/customCubemapStorage';
 import { getGreyNoise3DTexture, getRGBANoise3DTexture } from '@src/helpers/volumeNoiseGenerator';
 import { DECR_TIME, INCR_TIME, RESET_TIME } from '@src/helpers/constants';
-import { SETTINGS_MIDI_ENABLED, SETTINGS_MIDI_MAPPINGS, SETTINGS_ENABLE_IAMPLIFIED_TIME, SETTINGS_WAIT_FOR_AUDIO, SETTINGS_JOYSTICK_ENABLED, SETTINGS_JOYSTICK_MAPPINGS, SETTINGS_EQ_GAINS } from '@src/storage/storageConstants';
+import {
+    SETTINGS_MIDI_ENABLED,
+    SETTINGS_MIDI_MAPPINGS,
+    SETTINGS_ENABLE_IAMPLIFIED_TIME,
+    SETTINGS_WAIT_FOR_AUDIO,
+    SETTINGS_JOYSTICK_ENABLED,
+    SETTINGS_JOYSTICK_MAPPINGS,
+    SETTINGS_EQ_GAINS
+} from '@src/storage/storageConstants';
 import type { MidiMappings, JoystickMappings } from '@src/helpers/types';
 import { logger } from '@src/helpers/logger';
 import { ShaderTransitionPass, TransitionEffect, TRANSITION_EFFECT_CONFIGS } from '@src/helpers/ShaderTransitionPass';
+import { ShaderGlitchPass, type GlitchLayerSize } from '@src/helpers/ShaderGlitchPass';
 
 Cache.enabled = true;
 const DEFAULT_FFT_SIZE = 1024;
@@ -180,6 +189,8 @@ type AnalyzerMeshProps = {
     transitionDuration?: number;
     customTransitionShader?: string;
     renderScale?: number;
+    applyShaderAmpGlitchLayer?: boolean;
+    shaderAmpGlitchSize?: GlitchLayerSize;
     onShaderChangeRequested?: () => void;
 };
 
@@ -251,10 +262,12 @@ export const AnalyzerMesh = ({
     randomizeBeat = false,
     randomizeBeatInterval = 4,
     shaderFade = false,
-    transitionEffect ,
+    transitionEffect,
     transitionDuration = 2.0,
     customTransitionShader,
     renderScale = 1.0,
+    applyShaderAmpGlitchLayer = true,
+    shaderAmpGlitchSize = "large",
     onShaderChangeRequested,
 }: AnalyzerMeshProps) => {
     const fftSize = shaderObject.metaData?.fftSize || DEFAULT_FFT_SIZE;
@@ -264,6 +277,7 @@ export const AnalyzerMesh = ({
     const matRef = useRef<ShaderMaterial>(null);
     const previousMatRef = useRef<ShaderMaterial | null>(null);
     const transitionPassRef = useRef<ShaderTransitionPass | null>(null);
+    const glitchPassRef = useRef<ShaderGlitchPass | null>(null);
     const isPreparingShaderRef = useRef<boolean>(false);
     const prewarmedRef = useRef<{
         identity: string;
@@ -309,6 +323,15 @@ export const AnalyzerMesh = ({
     const audioDetectedRef = useRef<boolean>(false);
     const wasTimeGatedRef = useRef<boolean>(false);
 
+    const applyGlitchLayerRef = useRef<boolean>(applyShaderAmpGlitchLayer);
+    applyGlitchLayerRef.current = applyShaderAmpGlitchLayer;
+
+    const glitchLayerSizeRef = useRef<GlitchLayerSize>(shaderAmpGlitchSize ?? 'medium');
+    if (shaderAmpGlitchSize !== undefined) {
+        glitchLayerSizeRef.current = shaderAmpGlitchSize;
+        glitchPassRef.current?.setSize(shaderAmpGlitchSize);
+    }
+
     const channelLoadTimeRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
     const customImageUrlsRef = useRef<string[]>([]);
     const customVideoElementsRef = useRef<HTMLVideoElement[]>([]);
@@ -328,6 +351,23 @@ export const AnalyzerMesh = ({
     }, [viewport.width, viewport.height, renderScale, threeProps, gl, camera]);
 
     useEffect(() => {
+        const w = Math.max(1, Math.round(window.innerWidth * renderScale));
+        const h = Math.max(1, Math.round(window.innerHeight * renderScale));
+        if (!glitchPassRef.current) {
+            const pass = new ShaderGlitchPass(
+                w,
+                h,
+                threeProps?.tuniform?.iAudioData?.value,
+                glitchLayerSizeRef.current
+            );
+            glitchPassRef.current = pass;
+            ShaderTransitionPass.precompileShaders(gl, camera, [pass.material]);
+        } else {
+            glitchPassRef.current.resize(w, h);
+        }
+    }, [viewport.width, viewport.height, renderScale, threeProps, gl, camera]);
+
+    useEffect(() => {
         if (customTransitionShader && transitionPassRef.current) {
             transitionPassRef.current.setCustomTransitionShader(customTransitionShader);
             ShaderTransitionPass.precompileShaders(gl, camera, [transitionPassRef.current.activeMaterial]);
@@ -338,6 +378,8 @@ export const AnalyzerMesh = ({
         return () => {
             transitionPassRef.current?.dispose();
             transitionPassRef.current = null;
+            glitchPassRef.current?.dispose();
+            glitchPassRef.current = null;
             prewarmedRef.current?.material.dispose();
             prewarmedRef.current = null;
         };
@@ -1208,7 +1250,8 @@ export const AnalyzerMesh = ({
             const result = await browser.storage.local.get([
                 SETTINGS_JOYSTICK_ENABLED, SETTINGS_JOYSTICK_MAPPINGS,
                 SETTINGS_MIDI_ENABLED, SETTINGS_MIDI_MAPPINGS, SETTINGS_EQ_GAINS,
-                SETTINGS_ENABLE_IAMPLIFIED_TIME, SETTINGS_WAIT_FOR_AUDIO
+                SETTINGS_ENABLE_IAMPLIFIED_TIME, SETTINGS_WAIT_FOR_AUDIO,
+                SETTINGS_APPLY_GLITCH_LAYER, SETTINGS_GLITCH_LAYER_SIZE
             ]);
             joystickEnabledRef.current = result[SETTINGS_JOYSTICK_ENABLED] ?? false;
             joystickMappingsRef.current = result[SETTINGS_JOYSTICK_MAPPINGS] ?? [];
@@ -1217,6 +1260,15 @@ export const AnalyzerMesh = ({
             if (Array.isArray(result[SETTINGS_EQ_GAINS])) eqGainsRef.current = [...result[SETTINGS_EQ_GAINS]];
             enableIAmplifiedTimeRef.current = result[SETTINGS_ENABLE_IAMPLIFIED_TIME] ?? true;
             waitForAudioRef.current = result[SETTINGS_WAIT_FOR_AUDIO] ?? false;
+
+            if (result[SETTINGS_APPLY_GLITCH_LAYER] !== undefined) {
+                applyGlitchLayerRef.current = Boolean(result[SETTINGS_APPLY_GLITCH_LAYER]);
+            }
+            if (shaderAmpGlitchSize === undefined && result[SETTINGS_GLITCH_LAYER_SIZE]) {
+                const sz = result[SETTINGS_GLITCH_LAYER_SIZE] as GlitchLayerSize;
+                glitchLayerSizeRef.current = sz;
+                glitchPassRef.current?.setSize(sz);
+            }
         };
         loadSettings();
 
@@ -1232,11 +1284,19 @@ export const AnalyzerMesh = ({
                 waitForAudioRef.current = newValue;
                 if (newValue) audioDetectedRef.current = false;
             }
+            if (changes[SETTINGS_APPLY_GLITCH_LAYER] !== undefined) {
+                applyGlitchLayerRef.current = Boolean(changes[SETTINGS_APPLY_GLITCH_LAYER].newValue);
+            }
+            if (changes[SETTINGS_GLITCH_LAYER_SIZE] !== undefined && shaderAmpGlitchSize === undefined) {
+                const sz = (changes[SETTINGS_GLITCH_LAYER_SIZE].newValue ?? 'medium') as GlitchLayerSize;
+                glitchLayerSizeRef.current = sz;
+                glitchPassRef.current?.setSize(sz);
+            }
         };
 
         browser.storage.onChanged.addListener(handleStorageChange);
         return () => { browser.storage.onChanged.removeListener(handleStorageChange); };
-    }, []);
+    }, [shaderAmpGlitchSize]);
 
     useEffect(() => {
         if (!analyser) return;
@@ -1360,10 +1420,15 @@ export const AnalyzerMesh = ({
             }
         }
 
+        const fbcArray = fbcArrayRef.current as any;
+        analyser.getByteFrequencyData(fbcArray);
+
+        const bassEnd = Math.max(1, Math.floor(frequencyBinCount * 0.1));
+        let bassSum = 0;
+        for (let i = 0; i < bassEnd; i++) bassSum += fbcArray[i];
+        const normalizedBass = (bassSum / bassEnd) / 255.0;
+
         if (randomizeBeat && fbcArrayRef.current) {
-            const bassEnd = Math.floor(frequencyBinCount * 0.1);
-            let bassSum = 0;
-            for (let i = 0; i < bassEnd; i++) bassSum += fbcArrayRef.current[i];
             if (bassSum / bassEnd > 200) {
                 beatCounterRef.current++;
                 if (beatCounterRef.current >= randomizeBeatInterval) {
@@ -1372,9 +1437,6 @@ export const AnalyzerMesh = ({
                 }
             }
         }
-
-        const fbcArray = fbcArrayRef.current as any;
-        analyser.getByteFrequencyData(fbcArray);
 
         const ctx = canvas.getContext('2d');
         if (ctx && draw_analyzer) {
@@ -1754,6 +1816,8 @@ export const AnalyzerMesh = ({
             threeProps.tuniform.iFrame.value += 1;
         }
 
+        let activeStageMaterial: ShaderMaterial | null = matRef.current;
+
         if (shaderFade && isTransitioning && matRef.current && transitionPassRef.current && (previousMatRef.current || alreadyCaptured)) {
             transitionPassRef.current.updateOffscreenTargets(
                 gl,
@@ -1769,9 +1833,21 @@ export const AnalyzerMesh = ({
             if (isOutgoingFrozen && previousMatRef.current) {
                 disposePreviousTransitionResources();
             }
-            if (meshRef.current) {
-                meshRef.current.material = transitionPassRef.current.activeMaterial;
-            }
+            activeStageMaterial = transitionPassRef.current.activeMaterial;
+        }
+
+        if (applyGlitchLayerRef.current && glitchPassRef.current && activeStageMaterial && meshRef.current) {
+            glitchPassRef.current.render(
+                gl,
+                activeStageMaterial,
+                tuniform.iTime.value,
+                tuniform.iAmplifiedTime.value,
+                tuniform.iAudioData.value,
+                normalizedBass
+            );
+            meshRef.current.material = glitchPassRef.current.material;
+        } else if (meshRef.current && activeStageMaterial) {
+            meshRef.current.material = activeStageMaterial;
         }
     });
 
