@@ -6,6 +6,11 @@ const EDITED_SHADERS_KEY = 'state.editedshaders';
 const EDITED_IMPORTED_KEY = 'state.editedimported';
 const CUSTOM_SHADERS_KEY = 'state.customshaders';
 
+
+export const SETTINGS_APPLY_GLITCH_LAYER = 'applyShaderAmpGlitchLayer';
+export const SETTINGS_GLITCH_LAYER_SIZE = 'shaderAmpGlitchSize';
+
+
 // Type definitions
 export type EditedShader = ShaderObject & {
     originalShaderName?: string;  // For factory reset tracking

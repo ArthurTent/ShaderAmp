@@ -1,0 +1,91 @@
+import {
+    ClampToEdgeWrapping,
+    LinearFilter,
+    LinearMipmapLinearFilter,
+    NearestFilter,
+    RepeatWrapping,
+    Vector4,
+} from "three";
+import type { ShaderTransitionSpec } from "@src/helpers/types";
+import { TransitionEffect, TRANSITION_EFFECT_CONFIGS } from "@src/helpers/ShaderTransitionPass";
+import { injectGamepadUniform } from "@src/helpers/gamepadUniform";
+import type { SamplerConfig } from "./types";
+
+export function sceneTransitionEffectFor(spec: ShaderTransitionSpec | undefined): TransitionEffect | undefined {
+    if (!spec) return undefined;
+    const cfg = Object.values(TRANSITION_EFFECT_CONFIGS).find(
+        (c) => c.name === spec.effect && c.effect !== TransitionEffect.CustomShader
+    );
+    return cfg?.effect;
+}
+
+export function channelMediaTime(tex: any): number | null {
+    const el = tex?.image;
+    if (typeof HTMLMediaElement === "undefined" || !(el instanceof HTMLMediaElement)) return null;
+    const t = el.currentTime;
+    return isFinite(t) ? t : null;
+}
+
+export function applySamplerToTexture(
+    tex: any,
+    sampler?: SamplerConfig,
+    fallbackWrap?: number,
+    fallbackFlipY?: boolean
+) {
+    const wrap =
+        sampler?.wrap === "repeat"
+            ? RepeatWrapping
+            : sampler?.wrap === "clamp"
+            ? ClampToEdgeWrapping
+            : fallbackWrap ?? ClampToEdgeWrapping;
+    tex.wrapS = wrap;
+    tex.wrapT = wrap;
+    if (sampler?.filter === "nearest") {
+        tex.minFilter = NearestFilter;
+        tex.magFilter = NearestFilter;
+        tex.generateMipmaps = false;
+    } else if (sampler?.filter === "mipmap") {
+        tex.minFilter = LinearMipmapLinearFilter;
+        tex.magFilter = LinearFilter;
+        tex.generateMipmaps = true;
+    } else {
+        tex.minFilter = LinearFilter;
+        tex.magFilter = LinearFilter;
+        tex.generateMipmaps = false;
+    }
+    tex.flipY = sampler?.vflip !== undefined ? sampler.vflip : fallbackFlipY ?? true;
+}
+
+export function injectShadertoyDefines(code: string): string {
+    if (!code) return code;
+    let out = injectGamepadUniform(code);
+    const defines: string[] = [];
+    if (!/#define\s+HW_PERFORMANCE\b/.test(out)) {
+        defines.push("#define HW_PERFORMANCE 1");
+    }
+    if (!/(?:#define\s+saturate\b|\b(?:float|vec2|vec3|vec4)\s+saturate\s*\()/.test(out)) {
+        defines.push("#define saturate(x) clamp(x, 0.0, 1.0)");
+    }
+    if (defines.length > 0) {
+        const header = defines.join("\n") + "\n";
+        if (/^\s*#version\b[^\n]*\n/.test(out)) {
+            out = out.replace(/^(\s*#version\b[^\n]*\n)/, `$1${header}`);
+        } else {
+            out = header + out;
+        }
+    }
+    return out;
+}
+
+export function getCurrentDateVector(): Vector4 {
+    const currentDate = new Date();
+    return new Vector4(
+        currentDate.getFullYear(),
+        currentDate.getMonth(),
+        currentDate.getDate(),
+        currentDate.getHours() * 3600.0 +
+            currentDate.getMinutes() * 60.0 +
+            currentDate.getSeconds() +
+            currentDate.getMilliseconds() / 1000.0
+    );
+}
