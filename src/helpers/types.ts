@@ -147,8 +147,12 @@ type ShaderObject = {
 }
 
 // Scene transition effect names: 'random' = random built-in effect, 'cut' = no
-// transition; the rest match TRANSITION_EFFECT_CONFIGS names in ShaderTransitionPass.
-type SceneTransitionEffect = 'random' | 'cut' | 'FadeSmooth' | 'SlowShutter' | 'Datamosh' | 'WhipPan' | 'GlitchCut' | 'FilmFlash';
+// transition; 'glitch' = crossfade driven through a glitch mode picked from the user's
+// glitch pool, `glitch:<id>` = crossfade through that specific glitch mode; the rest
+// match TRANSITION_EFFECT_CONFIGS names in ShaderTransitionPass.
+type SceneTransitionEffect =
+    | 'random' | 'cut' | 'FadeSmooth' | 'SlowShutter' | 'Datamosh' | 'WhipPan' | 'GlitchCut' | 'FilmFlash'
+    | 'glitch' | `glitch:${number}`;
 type ShaderTransitionSpec = { effect: SceneTransitionEffect; durationSeconds?: number };
 
 type ShaderCatalog = {
@@ -227,7 +231,15 @@ type MidiTarget =
     | 'sceneTogglePause'
     | `playScene:${string}`
     | `overlay:${string}`
-    | 'overlayHide';
+    | 'overlayHide'
+    | 'toggleGlitch'
+    | 'glitchIntensity'
+    | 'glitchTier'
+    | 'glitchTrigger'
+    | 'glitchSelect'
+    | 'glitchLockSelected'
+    | 'glitchUnlock'
+    | `glitchMode:${number}`;
 
 type MidiMappingSource = {
     type: 'cc' | 'noteon';
@@ -270,7 +282,15 @@ type JoystickTarget =
     | 'sceneTogglePause'
     | `playScene:${string}`
     | `overlay:${string}`
-    | 'overlayHide';
+    | 'overlayHide'
+    | 'toggleGlitch'
+    | 'glitchIntensity'
+    | 'glitchTier'
+    | 'glitchTrigger'
+    | 'glitchSelect'
+    | 'glitchLockSelected'
+    | 'glitchUnlock'
+    | `glitchMode:${number}`;
 
 type JoystickMappingSource = {
     type: 'axis' | 'button';
@@ -320,7 +340,7 @@ export type SceneCondition =
 
 export type SceneNode = {
     id: string;
-    type: 'start' | 'scene' | 'uniform' | 'condition' | 'overlay' | 'transition';
+    type: 'start' | 'scene' | 'uniform' | 'condition' | 'overlay' | 'transition' | 'glitch';
     position: { x: number; y: number };
     data: {
         label?: string;
@@ -339,8 +359,29 @@ export type SceneNode = {
         // For transition nodes: effect + length used for the next shader switch
         transitionEffect?: SceneTransitionEffect;  // default 'random'
         transitionDuration?: number;               // seconds, default 2
+        // For glitch nodes: what happens to the glitch layer from here on
+        glitchAction?: GlitchNodeAction;           // default 'auto'
+        glitchModeId?: number;                     // 'lock': the glitch mode to hold
+        glitchCategory?: GlitchNodeCategory;       // 'auto': restrict random picks ('pool' = user's pool)
+        glitchIntensity?: number;                  // 0..1, unset = keep user's intensity
     };
 };
+
+// Glitch scene node actions:
+//   'auto'    = random audio-driven bursts (optionally restricted to one category)
+//   'lock'    = hold one glitch mode continuously
+//   'off'     = no glitches while the scene runs
+//   'release' = hand control back to the user's glitch settings
+export type GlitchNodeAction = 'auto' | 'lock' | 'off' | 'release';
+export type GlitchNodeCategory = 'pool' | 'all' | 'tears' | 'camera' | 'color' | 'geometry' | 'stage';
+
+// Glitch override written by the scene controller (STATE_GLITCH). null = user settings apply.
+export type GlitchSceneState = {
+    auto: boolean;
+    lockedMode: number | null;
+    pool: number[] | null;      // null = keep the user's pool
+    intensity?: number;         // undefined = keep the user's intensity
+} | null;
 
 export type OverlayBlendMode = 'additive' | 'normal';
 export type OverlayState = { shader: ShaderObject; opacity: number; blendMode: OverlayBlendMode };

@@ -21,7 +21,7 @@
 
 import { SceneController } from './sceneController';
 import { getStorage, setStorage, setStorageMany } from '@src/storage/storage';
-import { STATE_SCENES, STATE_ACTIVE_SCENE_ID, STATE_SCENE_PLAYING, STATE_SCENE_PLAY_MODE, STATE_CURRENT_SHADER, STATE_SHADERINDEX, STATE_SCENE_CURRENT_NODE_ID, STATE_SCENE_GRAPH_BEAT_COUNT, STATE_SCENE_NODE_START_TIME, STATE_SCENE_NODE_BEAT_COUNT, STATE_SCENE_CLOCK_PAUSED, STATE_SCENE_HOLD, STATE_OVERLAY } from '@src/storage/storageConstants';
+import { STATE_SCENES, STATE_ACTIVE_SCENE_ID, STATE_SCENE_PLAYING, STATE_SCENE_PLAY_MODE, STATE_CURRENT_SHADER, STATE_SHADERINDEX, STATE_SCENE_CURRENT_NODE_ID, STATE_SCENE_GRAPH_BEAT_COUNT, STATE_SCENE_NODE_START_TIME, STATE_SCENE_NODE_BEAT_COUNT, STATE_SCENE_CLOCK_PAUSED, STATE_SCENE_HOLD, STATE_OVERLAY, STATE_GLITCH } from '@src/storage/storageConstants';
 import { RESET_TIME } from '@src/helpers/constants';
 import browser from 'webextension-polyfill';
 import * as fs from 'fs';
@@ -64,6 +64,7 @@ function currentShaderCalls() {
         .map(([, value]) => (value as ShaderObject).shaderName);
 }
 
+const glitchWrites = () => mockedSetStorage.mock.calls.filter(([k]) => k === STATE_GLITCH).map(([, v]) => v as any);
 const overlayWrites = () => mockedSetStorage.mock.calls.filter(([k]) => k === STATE_OVERLAY).map(([, v]) => v as any);
 
 function makeShader(name: string): ShaderObject {
@@ -1835,6 +1836,110 @@ describe('SceneController', () => {
             expect(controller['activeSceneId']).toBe('scene-b');
             expect(controller['isPlaying']).toBe(true);
             expect(controller['currentNodeId']).not.toBeNull();
+            controller['stopTick']();
+        });
+    });
+
+    describe('glitch nodes', () => {
+        const startNode: SceneNode = { id: 'start', type: 'start', position: { x: 0, y: 0 }, data: {} };
+        const glitchNode = (data: SceneNode['data'], id = 'g'): SceneNode =>
+            ({ id, type: 'glitch', position: { x: 100, y: 0 }, data });
+        const sceneNode = (id: string, shaderRef: string): SceneNode =>
+            ({ id, type: 'scene', position: { x: 200, y: 0 }, data: { shaderRef } });
+        const timeEdge = (id: string, source: string, target: string, durationSeconds = 0): SceneEdge =>
+            ({ id, source, target, trigger: { type: 'time', durationSeconds } });
+
+        it('writes a lock state when a lock glitch node is entered', async () => {
+            const scene = makeScene({
+                nodes: [startNode, glitchNode({ glitchAction: 'lock', glitchModeId: 8, glitchIntensity: 0.6 }), sceneNode('a', 'A.frag')],
+                edges: [timeEdge('sg', 'start', 'g'), timeEdge('ga', 'g', 'a')],
+            });
+            const { controller } = await initWithDefaults({
+                [STATE_SCENES]: [scene],
+                [STATE_ACTIVE_SCENE_ID]: scene.id,
+                [STATE_SCENE_PLAYING]: true,
+            });
+            await settle();
+            controller['stopTick']();
+            expect(glitchWrites()[glitchWrites().length - 1]).toEqual({ auto: false, lockedMode: 8, pool: null, intensity: 0.6 });
+            expect(mockedSetStorage).toHaveBeenCalledWith(STATE_CURRENT_SHADER, expect.objectContaining({ shaderName: 'A.frag' }));
+        });
+
+        it('a release node hands control back (null) and the state persists across scene nodes until then', async () => {
+            const scene = makeScene({
+                isLooping: false,
+                nodes: [
+                    startNode,
+                    glitchNode({ glitchAction: 'auto', glitchCategory: 'color' }, 'g1'),
+                    sceneNode('a', 'A.frag'),
+                    glitchNode({ glitchAction: 'release' }, 'g2'),
+                    sceneNode('b', 'B.frag'),
+                ],
+                edges: [
+                    timeEdge('s1', 'start', 'g1'),
+                    timeEdge('1a', 'g1', 'a'),
+                    timeEdge('a2', 'a', 'g2', 1),
+                    timeEdge('2b', 'g2', 'b'),
+                ],
+            });
+            const { controller } = await initWithDefaults({
+                [STATE_SCENES]: [scene],
+                [STATE_ACTIVE_SCENE_ID]: scene.id,
+                [STATE_SCENE_PLAYING]: true,
+            });
+            await settle();
+            controller['stopTick']();
+            await controller.tick(0);
+            const first = glitchWrites()[glitchWrites().length - 1];
+            expect(first.auto).toBe(true);
+            expect(first.lockedMode).toBeNull();
+            expect(first.pool.length).toBeGreaterThan(0);
+
+            await controller.tick(1.5);
+            await settle();
+            expect(glitchWrites()[glitchWrites().length - 1]).toBeNull();
+            expect(currentShaderCalls()).toContain('B.frag');
+            controller['stopTick']();
+        });
+
+        it('clears the glitch override when playback stops', async () => {
+            const scene = makeScene({
+                nodes: [startNode, glitchNode({ glitchAction: 'off' }), sceneNode('a', 'A.frag')],
+                edges: [timeEdge('sg', 'start', 'g'), timeEdge('ga', 'g', 'a')],
+            });
+            const { controller } = await initWithDefaults({
+                [STATE_SCENES]: [scene],
+                [STATE_ACTIVE_SCENE_ID]: scene.id,
+                [STATE_SCENE_PLAYING]: true,
+            });
+            await settle();
+            controller['stopTick']();
+            expect(glitchWrites()[glitchWrites().length - 1]).toEqual({ auto: false, lockedMode: null, pool: null });
+
+            await controller['setActive'](scene.id, false);
+            await settle();
+            expect(glitchWrites()[glitchWrites().length - 1]).toBeNull();
+        });
+
+        it('auto-advances a glitch node after its durationSeconds', async () => {
+            const scene = makeScene({
+                nodes: [startNode, glitchNode({ glitchAction: 'auto', durationSeconds: 0.3 }), sceneNode('a', 'A.frag')],
+                edges: [timeEdge('sg', 'start', 'g'), { id: 'ga', source: 'g', target: 'a', trigger: { type: 'manual' } }],
+            });
+            const { controller } = await initWithDefaults({
+                [STATE_SCENES]: [scene],
+                [STATE_ACTIVE_SCENE_ID]: scene.id,
+                [STATE_SCENE_PLAYING]: true,
+            });
+            await settle();
+            controller['stopTick']();
+            jest.clearAllMocks();
+            await controller.tick(0);
+            await settle();
+            expect(currentShaderCalls()).toHaveLength(0);
+            await controller.tick(0.4);
+            await settle();
+            expect(mockedSetStorage).toHaveBeenCalledWith(STATE_CURRENT_SHADER, expect.objectContaining({ shaderName: 'A.frag' }));
             controller['stopTick']();
         });
     });

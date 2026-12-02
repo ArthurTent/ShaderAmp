@@ -1,3 +1,5 @@
+import { RESET_PRESERVED_SETTINGS } from './storageConstants';
+
 
 export const getStorage = <T>(key: string, defaultValue?: T): Promise<T> => {
     return new Promise((resolve) => {
@@ -28,10 +30,11 @@ export const setStorageMany = (items: Record<string, any>): Promise<void> => {
     });
 }
 
-export const removeFromStorage = async (key_prefix : string) => {
+export const removeFromStorage = async (key_prefix : string, keep : readonly string[] = []) => {
     const items = await chrome.storage.local.get(null);
-    const objectKeys = Object.keys(items);
-    objectKeys.filter(key => key.startsWith(key_prefix)).forEach(async (key : string) => {
-        await chrome.storage.local.remove(key);
-    });
+    const keys = Object.keys(items).filter(key => key.startsWith(key_prefix) && !keep.includes(key));
+    if (keys.length > 0) await chrome.storage.local.remove(keys);
 }
+
+/** "Reset settings": clears settings.* but keeps MIDI/joystick mappings and user data (API keys, theme, ...). */
+export const resetSettings = () => removeFromStorage('settings.', RESET_PRESERVED_SETTINGS);

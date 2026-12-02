@@ -3,8 +3,8 @@ import browser from "webextension-polyfill";
 import React, { useEffect, useRef, useState } from 'react';
 import { useChromeStorageLocal } from '@eamonwoortman/use-chrome-storage';
 import type { ShaderCatalog, ShaderObject } from "@src/helpers/types";
-import { removeFromStorage } from '@src/storage/storage';
-import { SETTINGS_RANDOMIZE_SHADERS, SETTINGS_RANDOMIZE_TIME, SETTINGS_RANDOMIZE_VARIATION, SETTINGS_RANDOMIZE_BEAT, SETTINGS_RANDOMIZE_BEAT_INTERVAL, SETTINGS_SPEEDDIVIDER, SETTINGS_WEBCAM, STATE_SHADERINDEX, STATE_SHADERLIST, STATE_SHADERNAME, STATE_CURRENT_SHADER, SETTINGS_SHADEROPTIONS, STATE_SHOWSHADERCREDITS, STATE_SHOWPREVIEW, SETTINGS_WEBCAM_AUDIO, SETTINGS_VOLUME_AMPLIFIER, SETTINGS_SHOW_TAB_TITLE, SETTINGS_SHOW_FPS, SETTINGS_SHADER_FADE, SETTINGS_RENDER_SCALE, SETTINGS_VR_RENDER_SCALE, SETTINGS_VR_ENABLED, SETTINGS_USE_IAMPLIFIED_TIME, SETTINGS_ENABLE_IAMPLIFIED_TIME, SETTINGS_WAIT_FOR_AUDIO, SETTINGS_TRACK_SYNC, SETTINGS_VIDEO_FOLLOW_TIME, SETTINGS_DISPLAY_CAPTURE, SETTINGS_DOWNLOAD_SHADERTOY_ASSETS, SETTINGS_DOWNLOAD_SHADERTOY_ASSETS_CONFIRMED, SETTINGS_AI_PROVIDER, SETTINGS_GEMINI_API_KEY, SETTINGS_GEMINI_MODEL, SETTINGS_OPENROUTER_API_KEY, SETTINGS_OPENROUTER_MODEL, SETTINGS_OLLAMA_BASE_URL, SETTINGS_OLLAMA_MODEL, SETTINGS_DEBUG_LOGGING, SETTINGS_EQ_GAINS, SETTINGS_EQ_APPLY_TO_OUTPUT, SETTINGS_AI_PROMPT_FIX, SETTINGS_AI_PROMPT_GENERATE, SETTINGS_SOUND_BUFFER } from '@src/storage/storageConstants';
+import { resetSettings as resetStoredSettings } from '@src/storage/storage';
+import { SETTINGS_RANDOMIZE_SHADERS, SETTINGS_RANDOMIZE_TIME, SETTINGS_RANDOMIZE_VARIATION, SETTINGS_RANDOMIZE_BEAT, SETTINGS_RANDOMIZE_BEAT_INTERVAL, SETTINGS_SPEEDDIVIDER, SETTINGS_WEBCAM, STATE_SHADERINDEX, STATE_SHADERLIST, STATE_SHADERNAME, STATE_CURRENT_SHADER, SETTINGS_SHADEROPTIONS, STATE_SHOWSHADERCREDITS, STATE_SHOWPREVIEW, SETTINGS_WEBCAM_AUDIO, SETTINGS_VOLUME_AMPLIFIER, SETTINGS_SHOW_TAB_TITLE, SETTINGS_SHOW_FPS, SETTINGS_SHADER_FADE, SETTINGS_RENDER_SCALE, SETTINGS_VR_RENDER_SCALE, SETTINGS_VR_ENABLED, SETTINGS_USE_IAMPLIFIED_TIME, SETTINGS_ENABLE_IAMPLIFIED_TIME, SETTINGS_WAIT_FOR_AUDIO, SETTINGS_TRACK_SYNC, SETTINGS_VIDEO_FOLLOW_TIME, SETTINGS_DISPLAY_CAPTURE, SETTINGS_DOWNLOAD_SHADERTOY_ASSETS, SETTINGS_DOWNLOAD_SHADERTOY_ASSETS_CONFIRMED, SETTINGS_AI_PROVIDER, SETTINGS_GEMINI_API_KEY, SETTINGS_GEMINI_MODEL, SETTINGS_OPENROUTER_API_KEY, SETTINGS_OPENROUTER_MODEL, SETTINGS_OLLAMA_BASE_URL, SETTINGS_OLLAMA_MODEL, SETTINGS_DEBUG_LOGGING, SETTINGS_EQ_GAINS, SETTINGS_EQ_APPLY_TO_OUTPUT, SETTINGS_AI_PROMPT_FIX, SETTINGS_AI_PROMPT_GENERATE, SETTINGS_SOUND_BUFFER, SETTINGS_APPLY_GLITCH_LAYER } from '@src/storage/storageConstants';
 import { logger, initDebugCache, updateDebugCache } from '@src/helpers/logger';
 import { RESET_TIME, PREV_SHADER, NEXT_SHADER, DECR_TIME, INCR_TIME } from '@src/helpers/constants';
 import RangeSlider from '@src/components/RangeSlider';
@@ -50,6 +50,7 @@ export default function OptionsSidebar({ onAboutClick, onOpenDebugLogs, collapse
     const [showTabTitle, setShowTabTitle] = useChromeStorageLocal(SETTINGS_SHOW_TAB_TITLE, false);
     const [showFps, setShowFps] = useChromeStorageLocal(SETTINGS_SHOW_FPS, false);
     const [shaderFade, setShaderFade] = useChromeStorageLocal(SETTINGS_SHADER_FADE, true);
+    const [glitchAuto, setGlitchAuto] = useChromeStorageLocal(SETTINGS_APPLY_GLITCH_LAYER, true);
     const [renderScale, setRenderScale] = useChromeStorageLocal(SETTINGS_RENDER_SCALE, 0.5);
     const [vrRenderScale, setVrRenderScale] = useChromeStorageLocal(SETTINGS_VR_RENDER_SCALE, 1.0);
     const [vrEnabled, setVrEnabled] = useChromeStorageLocal(SETTINGS_VR_ENABLED, true);
@@ -197,7 +198,7 @@ export default function OptionsSidebar({ onAboutClick, onOpenDebugLogs, collapse
     }
 
     const resetSettings = async () => {
-        await removeFromStorage('settings.');
+        await resetStoredSettings();
     }
 
     // Handle Shadertoy asset toggle with confirmation modal
@@ -739,6 +740,15 @@ export default function OptionsSidebar({ onAboutClick, onOpenDebugLogs, collapse
                 disabled={false}
             />
             <p className="text-gray-500 text-xs italic">Enable smooth fade transitions between shaders</p>
+
+            {/* Glitch layer toggle */}
+            <Toggle
+                label="Random glitch effects"
+                checked={glitchAuto}
+                updateValue={setGlitchAuto}
+                disabled={false}
+            />
+            <p className="text-gray-500 text-xs italic">Audio-driven glitch bursts; choose effects in the Glitch tab</p>
 
             { /* Random shader toggle */}
             <Toggle label="Play random shader" checked={playRandomShader} updateValue={setPlayRandomShader} />

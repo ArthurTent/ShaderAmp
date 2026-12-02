@@ -14,92 +14,15 @@ import {
     Mesh,
 } from 'three';
 
-export type GlitchLayerSize =
-    | 'small'
-    | 'medium'
-    | 'large'
-    | 'xl'
-    | 'dathor'
-    | 'random'
-    | 'tears'
-    | 'camera'
-    | 'color'
-    | 'geometry'
-    | 'stage';
+import {
+    GLITCH_MODES,
+    MODE_POOLS,
+    isValidGlitchModeId,
+    normalizeGlitchPool,
+    type GlitchLayerSize,
+} from './glitchModes';
 
-export type GlitchModeInfo = {
-    id: number;
-    name: string;
-    category: 'tears' | 'camera' | 'color' | 'geometry' | 'stage';
-    minTier: 'small' | 'medium' | 'large' | 'xl' | 'dathor';
-};
-
-export const GLITCH_MODES: readonly GlitchModeInfo[] = [
-    { id: 0,  name: 'Rotating Square Blocks & Tile Swap',       category: 'tears',    minTier: 'small' },
-    { id: 1,  name: 'X/Y Transient Slice Tear',                 category: 'tears',    minTier: 'small' },
-    { id: 2,  name: 'Beat-Snap Zoom-Echo & Brackets',           category: 'camera',   minTier: 'small' },
-    { id: 3,  name: 'Slit-Scan Wave & Interlaced Field',        category: 'tears',    minTier: 'small' },
-    { id: 4,  name: 'Beat Strobe & Anamorphic Streak',          category: 'color',    minTier: 'small' },
-    { id: 5,  name: 'Whip-Pan X/Y Inertia Wrap',                category: 'camera',   minTier: 'small' },
-    { id: 6,  name: 'Rolling & Tumbling Rotated Tiles',         category: 'camera',   minTier: 'small' },
-    { id: 7,  name: 'Block Corrupt & Staircase Slice Shear',    category: 'tears',    minTier: 'small' },
-    { id: 8,  name: 'RGBA Chroma Split & Aberration Surge',     category: 'color',    minTier: 'small' },
-    { id: 9,  name: 'Color BitCrush & Posterize Quantizer',     category: 'color',    minTier: 'small' },
-    { id: 10, name: 'Negative Strobe & Solarize Pulse',         category: 'color',    minTier: 'small' },
-    { id: 11, name: 'Radial Iris Shutter & Vortex Twist',       category: 'camera',   minTier: 'small' },
-    { id: 12, name: 'VHS Tracking Tear & Head-Switch Jitter',   category: 'tears',    minTier: 'medium' },
-    { id: 13, name: 'Notch Mirror-Fold & Slit-Tile Matrix',     category: 'camera',   minTier: 'medium' },
-    { id: 14, name: 'Contrast-Adaptive Honeycomb Hex Grid',     category: 'geometry', minTier: 'medium' },
-    { id: 15, name: 'Diagonal Vector Scanlines & Laser Hatch',  category: 'geometry', minTier: 'medium' },
-    { id: 16, name: 'Morphing Quadtree Subdivision',            category: 'geometry', minTier: 'medium' },
-    { id: 17, name: 'Live FFT Multi-Strand Oscilloscope',       category: 'stage',    minTier: 'medium' },
-    { id: 18, name: 'Overhead Stage Truss Sweeping Cones',      category: 'stage',    minTier: 'medium' },
-    { id: 19, name: 'Echo Trails & Velocity Ghost Persistence', category: 'color',    minTier: 'medium' },
-    { id: 20, name: 'Notch Optical-Flow Contour Trace',         category: 'stage',    minTier: 'large' },
-    { id: 21, name: 'Perspective Horizon Wire-Grid',            category: 'geometry', minTier: 'large' },
-    { id: 22, name: 'Kaleidoscopic Vector Star-Web',            category: 'camera',   minTier: 'large' },
-    { id: 23, name: 'Concert Light-Organ Spectrum Columns',     category: 'stage',    minTier: 'large' },
-    { id: 24, name: 'Voronoi Crystal Glass Shards',             category: 'geometry', minTier: 'large' },
-    { id: 25, name: 'Isometric 60° Cube Lattice',               category: 'geometry', minTier: 'large' },
-    { id: 26, name: 'GPU Pixel-Sort Luminance Streak',          category: 'tears',    minTier: 'large' },
-    { id: 27, name: 'Datamosh Motion-Blocks & Harmonic Moiré',  category: 'tears',    minTier: 'large' },
-    { id: 28, name: 'Liquid Frosted Glass Refraction',          category: 'color',    minTier: 'xl' },
-    { id: 29, name: 'RGB LED Dot-Matrix Wall',                  category: 'stage',    minTier: 'xl' },
-    { id: 30, name: 'Thermal / Iridescent False-Color LUT',     category: 'color',    minTier: 'xl' },
-    { id: 31, name: 'Radial Zoom-Burst God-Rays',               category: 'camera',   minTier: 'xl' },
-    { id: 32, name: 'Log-Polar Infinite Wormhole Tunnel',       category: 'camera',   minTier: 'xl' },
-    { id: 33, name: 'Slit-Scan Time-Slice Echo',                category: 'tears',    minTier: 'xl' },
-    { id: 34, name: 'Cyber HUD Targeting Reticle & Audio Arcs', category: 'geometry', minTier: 'xl' },
-    { id: 35, name: 'Beat Shockwave Ripple Ring',               category: 'camera',   minTier: 'xl' },
-    { id: 36, name: 'Anamorphic Threshold Neon Bloom',          category: 'color',    minTier: 'xl' },
-    { id: 37, name: '3D Perspective Plane Tilt & Flip Matrix',  category: 'camera',   minTier: 'xl' },
-    { id: 38, name: 'Freeze-Frame Impact Zoom',                 category: 'camera',   minTier: 'dathor' },
-    { id: 39, name: 'Hollywood Hot-Skew & Dutch Roll',          category: 'camera',   minTier: 'dathor' },
-    { id: 40, name: 'Bullet-Time Shockwave & Speed-Lines',      category: 'camera',   minTier: 'dathor' },
-    { id: 41, name: 'RGB Phosphor Chromatic Echo Trails',       category: 'color',    minTier: 'dathor' },
-    { id: 42, name: 'Spiral Vortex Zoom-Trail Smear',           category: 'color',    minTier: 'dathor' },
-    { id: 43, name: 'Cinema Scope Letterbox Slam & Pan',        category: 'camera',   minTier: 'dathor' },
-    { id: 44, name: 'Action Whip-Zoom & Directional Streak',    category: 'camera',   minTier: 'dathor' },
-    { id: 45, name: 'Unreal Lumen Volumetrics & Scan-Grid',     category: 'stage',    minTier: 'dathor' },
-    { id: 46, name: 'Hollywood Anamorphic Flare & Bokeh',       category: 'color',    minTier: 'dathor' },
-    { id: 47, name: 'Dathor: Unreal Demoscene Overdrive',       category: 'stage',    minTier: 'dathor' },
-];
-
-const ALL_MODE_IDS = GLITCH_MODES.map((m) => m.id);
-
-const MODE_POOLS: Record<GlitchLayerSize, readonly number[]> = {
-    small:    GLITCH_MODES.filter((m) => m.minTier === 'small').map((m) => m.id),
-    medium:   GLITCH_MODES.filter((m) => m.minTier === 'small' || m.minTier === 'medium').map((m) => m.id),
-    large:    GLITCH_MODES.filter((m) => m.minTier !== 'xl' && m.minTier !== 'dathor').map((m) => m.id),
-    xl:       GLITCH_MODES.filter((m) => m.minTier !== 'dathor').map((m) => m.id),
-    dathor:   ALL_MODE_IDS,
-    random:   ALL_MODE_IDS,
-    tears:    GLITCH_MODES.filter((m) => m.category === 'tears').map((m) => m.id),
-    camera:   GLITCH_MODES.filter((m) => m.category === 'camera').map((m) => m.id),
-    color:    GLITCH_MODES.filter((m) => m.category === 'color').map((m) => m.id),
-    geometry: GLITCH_MODES.filter((m) => m.category === 'geometry').map((m) => m.id),
-    stage:    GLITCH_MODES.filter((m) => m.category === 'stage').map((m) => m.id),
-};
+export * from './glitchModes';
 
 const GLITCH_VERTEX_SHADER =`
 varying vec2 vUv;
@@ -1299,6 +1222,12 @@ export class ShaderGlitchPass {
 
     private size: GlitchLayerSize = 'random';
     private lockedMode: number | null = null;
+    private autoEnabled: boolean = true;
+    private customPool: number[] | null = null;
+    private externalEnvelope: number | null = null;
+    private externalMode: number | null = null;
+    private pendingBurst: { modeId: number | null; duration: number } | null = null;
+    private lastRenderTime: number = 0;
     private recentModes: number[] = [];
 
     private rollingEnergyAvg: number = 0.20;
@@ -1404,6 +1333,10 @@ export class ShaderGlitchPass {
 
         console.log(`[ShaderGlitchPass] Preset set to "${size}" (pool size: ${this.getActivePool().length} modes)`);
 
+        this.ensureModesInPool();
+    }
+
+    private ensureModesInPool() {
         if (this.lockedMode !== null) return;
 
         const pool = this.getActivePool();
@@ -1417,22 +1350,96 @@ export class ShaderGlitchPass {
         }
     }
 
+    /** Enables/disables the automatic audio-driven random bursts. Manual triggers, locks and envelopes keep working. */
+    public setAutoEnabled(enabled: boolean) {
+        this.autoEnabled = enabled;
+    }
+
+    public isAutoEnabled(): boolean {
+        return this.autoEnabled;
+    }
+
+    /**
+     * Restricts random picks to the given mode ids. null falls back to the preset pool.
+     * An empty list disables automatic bursts (manual triggers then use the preset pool).
+     */
+    public setModePool(pool: readonly number[] | null) {
+        this.customPool = normalizeGlitchPool(pool);
+        this.recentModes = [];
+        this.ensureModesInPool();
+    }
+
+    public getLockedMode(): number | null {
+        return this.lockedMode;
+    }
+
+    /** Fires a one-shot burst on the next rendered frame (works even with auto bursts disabled). */
+    public triggerBurst(modeId?: number | null, durationSec?: number) {
+        const duration = typeof durationSec === 'number' && durationSec > 0 ? durationSec : 0.9 + Math.random() * 0.6;
+        this.pendingBurst = { modeId: isValidGlitchModeId(modeId) ? modeId : null, duration };
+    }
+
+    /**
+     * Drives the glitch from an external 0..1 envelope (e.g. transition progress) instead of the audio burst
+     * logic. Pass null to release. The mode is chosen when the envelope starts: the given id, else a pool pick.
+     */
+    public setExternalEnvelope(value: number | null, modeId?: number | null) {
+        if (value === null) {
+            if (this.externalEnvelope !== null) {
+                this.externalEnvelope = null;
+                this.externalMode = null;
+                if (this.lockedMode !== null) this.applyModes(this.lockedMode, this.lockedMode);
+            }
+            return;
+        }
+        if (this.externalEnvelope === null) {
+            const primary = this.lockedMode ?? (isValidGlitchModeId(modeId) ? modeId : this.pickNextMode(this.primaryMode, this.secondaryMode));
+            this.externalMode = primary;
+            this.applyModes(primary, primary);
+            this.material.uniforms.uRandomSeed.value = Math.random() * 512.0;
+            console.log(`[ShaderGlitchPass] Envelope -> ${this.formatModeLabel(primary)}`);
+        }
+        this.externalEnvelope = Math.max(0, Math.min(1, value));
+    }
+
+    /** True when rendering the pass would be a pure passthrough, so callers can skip it. */
+    public isIdle(): boolean {
+        return (
+            !this.autoEnabled &&
+            this.lockedMode === null &&
+            this.externalEnvelope === null &&
+            this.pendingBurst === null &&
+            this.lastRenderTime > this.burstEnd
+        );
+    }
+
+    private applyModes(primary: number, secondary: number) {
+        this.primaryMode = primary;
+        this.secondaryMode = secondary;
+        this.material.uniforms.uPrimaryMode.value = primary;
+        this.material.uniforms.uSecondaryMode.value = secondary;
+    }
+
     public setLockedMode(modeId: number | null) {
         if (modeId === null || modeId < 0 || modeId >= GLITCH_MODES.length) {
+            if (this.lockedMode === null) return;
             this.lockedMode = null;
             console.log('[ShaderGlitchPass] Mode lock cleared');
             return;
         }
+        if (this.lockedMode === modeId) return;
         this.lockedMode = modeId;
-        this.primaryMode = modeId;
-        this.secondaryMode = modeId;
-        this.material.uniforms.uPrimaryMode.value = modeId;
-        this.material.uniforms.uSecondaryMode.value = modeId;
+        this.applyModes(modeId, modeId);
         console.log(`[ShaderGlitchPass] Locked -> ${this.formatModeLabel(modeId)}`);
     }
 
     public setIntensity(intensity: number) {
+        if (!Number.isFinite(intensity)) return;
         this.material.uniforms.uIntensity.value = Math.max(0, Math.min(1, intensity));
+    }
+
+    public getIntensity(): number {
+        return this.material.uniforms.uIntensity.value;
     }
 
     public resize(width: number, height: number) {
@@ -1442,7 +1449,8 @@ export class ShaderGlitchPass {
         this.material.uniforms.iResolution.value.set(width, height, 1);
     }
 
-    private getActivePool(): readonly number[] {
+    public getActivePool(): readonly number[] {
+        if (this.customPool && this.customPool.length > 0) return this.customPool;
         return MODE_POOLS[this.size] ?? MODE_POOLS.random;
     }
 
@@ -1476,6 +1484,7 @@ export class ShaderGlitchPass {
         bassEnergy: number = 0
     ) {
         const prevTarget = gl.getRenderTarget();
+        this.lastRenderTime = time;
 
         if (time < this.burstStart) {
             this.burstStart = -10;
@@ -1520,7 +1529,26 @@ export class ShaderGlitchPass {
             this.beatPulse *= 0.86;
         }
 
-        if (this.lockedMode === null && time >= this.burstEnd && time >= this.nextAllowedBurstTime && beatJustTriggered) {
+        const manualBurst = this.pendingBurst;
+        this.pendingBurst = null;
+        const autoBurst =
+            this.autoEnabled &&
+            !(this.customPool && this.customPool.length === 0) &&
+            this.externalEnvelope === null &&
+            time >= this.burstEnd &&
+            time >= this.nextAllowedBurstTime &&
+            beatJustTriggered;
+
+        if (this.lockedMode === null && manualBurst) {
+            const primary = manualBurst.modeId ?? this.pickNextMode(this.primaryMode, this.secondaryMode);
+            this.useSecondaryLayer = false;
+            this.applyModes(primary, primary);
+            this.burstStart = time;
+            this.burstEnd = time + manualBurst.duration;
+            this.nextAllowedBurstTime = this.burstEnd + 1.0;
+            this.material.uniforms.uRandomSeed.value = Math.random() * 512.0;
+            console.log(`[ShaderGlitchPass] Manual burst (${manualBurst.duration.toFixed(2)}s) -> ${this.formatModeLabel(primary)}`);
+        } else if (this.lockedMode === null && autoBurst) {
             this.primaryMode = this.pickNextMode(this.primaryMode, this.secondaryMode);
             this.secondaryMode = this.pickNextMode(this.secondaryMode, this.primaryMode);
             this.useSecondaryLayer = Math.random() < (this.size === 'dathor' ? 0.70 : 0.55);
@@ -1558,7 +1586,9 @@ export class ShaderGlitchPass {
         }
 
         let glitchActiveEnv = 0.0;
-        if (this.lockedMode !== null) {
+        if (this.externalEnvelope !== null) {
+            glitchActiveEnv = this.externalEnvelope;
+        } else if (this.lockedMode !== null) {
             glitchActiveEnv = Math.min(1.0, 0.70 + this.beatPulse * 0.30);
         } else if (time >= this.burstStart && time <= this.burstEnd) {
             const elapsed = time - this.burstStart;
@@ -1588,7 +1618,7 @@ export class ShaderGlitchPass {
 
         const primaryEnv = glitchActiveEnv > 0.001 ? Math.min(1.0, 0.78 + this.beatPulse * 0.22) : 0.0;
         const secondaryEnv =
-            glitchActiveEnv > 0.001 && this.useSecondaryLayer && this.lockedMode === null
+            glitchActiveEnv > 0.001 && this.useSecondaryLayer && this.lockedMode === null && this.externalEnvelope === null
                 ? Math.min(0.90, 0.55 + this.beatPulse * 0.35)
                 : 0.0;
 

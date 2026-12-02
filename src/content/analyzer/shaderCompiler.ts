@@ -9,10 +9,13 @@ import {
 import type { ShaderTransitionSpec } from "@src/helpers/types";
 import { TransitionEffect, TRANSITION_EFFECT_CONFIGS } from "@src/helpers/ShaderTransitionPass";
 import { injectGamepadUniform } from "@src/helpers/gamepadUniform";
+import { glitchTransitionMode } from "@src/helpers/glitchModes";
 import type { SamplerConfig } from "./types";
 
 export function sceneTransitionEffectFor(spec: ShaderTransitionSpec | undefined): TransitionEffect | undefined {
     if (!spec) return undefined;
+    // Glitch transitions run a smooth crossfade underneath the glitch pass.
+    if (glitchTransitionMode(spec.effect) !== undefined) return TransitionEffect.FadeSmooth;
     const cfg = Object.values(TRANSITION_EFFECT_CONFIGS).find(
         (c) => c.name === spec.effect && c.effect !== TransitionEffect.CustomShader
     );
@@ -56,15 +59,23 @@ export function applySamplerToTexture(
     tex.flipY = sampler?.vflip !== undefined ? sampler.vflip : fallbackFlipY ?? true;
 }
 
+export function stripGlslComments(code: string): string {
+    return code.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, "");
+}
+
 export function injectShadertoyDefines(code: string): string {
     if (!code) return code;
     let out = injectGamepadUniform(code);
+    // Detect user definitions on comment-free code: a commented-out "//#define saturate" must not count.
+    const active = stripGlslComments(out);
     const defines: string[] = [];
-    if (!/#define\s+HW_PERFORMANCE\b/.test(out)) {
+    if (!/#define\s+HW_PERFORMANCE\b/.test(active)) {
         defines.push("#define HW_PERFORMANCE 1");
     }
-    if (!/(?:#define\s+saturate\b|\b(?:float|vec2|vec3|vec4)\s+saturate\s*\()/.test(out)) {
-        defines.push("#define saturate(x) clamp(x, 0.0, 1.0)");
+    if (!/(?:#define\s+saturate\b|\b(?:float|vec2|vec3|vec4)\s+saturate\s*\()/.test(active)) {
+        // three.js already defines a saturate macro when rendering to the screen (tone-mapping chunk)
+        // but not for offscreen targets; #ifndef avoids a macro-redefinition compile error on screen.
+        defines.push("#ifndef saturate\n#define saturate(a) clamp(a, 0.0, 1.0)\n#endif");
     }
     if (defines.length > 0) {
         const header = defines.join("\n") + "\n";

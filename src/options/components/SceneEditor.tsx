@@ -37,7 +37,8 @@ import {
 import { SET_TIME, MEDIA_CONTROL } from "@src/helpers/constants";
 import { isOverlayShader } from "@src/helpers/overlayShaders";
 import { collectSceneCredits, formatCredits } from "@src/helpers/sceneCredits";
-import { SCENE_TRANSITION_OPTIONS, DEFAULT_SCENE_TRANSITION_DURATION } from "@src/helpers/sceneTransition";
+import { SCENE_TRANSITION_OPTIONS, GLITCH_TRANSITION_OPTION_GROUPS, DEFAULT_SCENE_TRANSITION_DURATION } from "@src/helpers/sceneTransition";
+import { GLITCH_CATEGORIES, GLITCH_CATEGORY_LABELS, GLITCH_MODES, glitchModeLabel } from "@src/helpers/glitchModes";
 import { buildScenePackage, readScenePackage, applyScenePackage } from "@src/helpers/scenePackage";
 import { getImageDB, getVideoDB, getCubemapDB, getVolumeDB, addImageDB, addVideoDB, addCubemapDB, addVolumeDB, saveImportedShaderDB, getAllImagesDB, getAllVideosDB, getAllCubemapsDB, getAllVolumesDB } from "@src/storage/shaderDB";
 import { getAllEditedShaders, saveEditedShader, saveEditedImportedShader, saveCustomShader, type CustomShader } from "@src/helpers/shaderStorage";
@@ -54,6 +55,7 @@ const MINIMAP_NODE_COLORS: Record<string, string> = {
     condition: '#ca8a04',
     overlay: '#0891b2',
     transition: '#db2777',
+    glitch: '#ea580c',
 };
 
 interface ShaderOptionItem {
@@ -613,6 +615,13 @@ function TransitionNodeComponent({ id, data, selected }: { id: string; data: any
                 {SCENE_TRANSITION_OPTIONS.map(opt => (
                     <option key={opt.value} value={opt.value}>{opt.label}</option>
                 ))}
+                {GLITCH_TRANSITION_OPTION_GROUPS.map(group => (
+                    <optgroup key={group.label} label={group.label}>
+                        {group.options.map(opt => (
+                            <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
+                    </optgroup>
+                ))}
             </select>
             {!isCut && (
                 <div className="flex items-center gap-2">
@@ -636,6 +645,104 @@ function TransitionNodeComponent({ id, data, selected }: { id: string; data: any
     );
 }
 
+const GLITCH_ACTION_OPTIONS: { value: string; label: string; hint: string }[] = [
+    { value: 'auto', label: 'Random bursts', hint: 'Audio-driven random glitches from the chosen pool.' },
+    { value: 'lock', label: 'Hold one effect', hint: 'Keeps one glitch effect running continuously.' },
+    { value: 'off', label: 'No glitches', hint: 'Disables glitches until another Glitch node changes it.' },
+    { value: 'release', label: 'Back to user settings', hint: 'Hands the glitch layer back to the Glitch tab settings.' },
+];
+
+function GlitchNodeComponent({ id, data, selected }: { id: string; data: any; selected?: boolean }) {
+    const { glitchAction = 'auto', glitchModeId = 0, glitchCategory = 'pool', glitchIntensity, durationSeconds, onChange, onDelete } = data;
+    const hint = GLITCH_ACTION_OPTIONS.find(o => o.value === glitchAction)?.hint;
+    const showIntensity = glitchAction === 'auto' || glitchAction === 'lock';
+    return (
+        <div className={`min-w-[200px] max-w-[240px] p-3 rounded shadow border ${selected ? 'border-orange-400 bg-gray-800' : 'border-orange-600 bg-gray-800'} ${data.active ? 'ring-2 ring-emerald-400' : ''} text-gray-100`}>
+            <Handle type="target" position={Position.Left} id="in" />
+            <div className="flex items-center justify-between mb-2">
+                <div className="text-xs font-bold text-orange-300">Glitch</div>
+                <button onClick={(e) => { e.stopPropagation(); onDelete?.(id); }} className="p-1 text-gray-500 hover:text-red-400" title="Delete node">
+                    <TrashIcon className="w-3 h-3" />
+                </button>
+            </div>
+            <select
+                aria-label="Glitch action"
+                value={glitchAction}
+                onChange={(e) => onChange(id, { glitchAction: e.target.value })}
+                className="w-full mb-1 px-1 py-1 text-xs bg-gray-900 border border-gray-600 rounded text-white"
+            >
+                {GLITCH_ACTION_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+            <div className="text-[10px] text-gray-400 mb-2">{hint} Stays active until another Glitch node.</div>
+            {glitchAction === 'auto' && (
+                <select
+                    aria-label="Glitch pool"
+                    value={glitchCategory}
+                    onChange={(e) => onChange(id, { glitchCategory: e.target.value })}
+                    className="w-full mb-2 px-1 py-1 text-xs bg-gray-900 border border-gray-600 rounded text-white"
+                >
+                    <option value="pool">User's glitch pool</option>
+                    <option value="all">All effects</option>
+                    {GLITCH_CATEGORIES.map(c => <option key={c} value={c}>{GLITCH_CATEGORY_LABELS[c]}</option>)}
+                </select>
+            )}
+            {glitchAction === 'lock' && (
+                <select
+                    aria-label="Glitch effect"
+                    value={glitchModeId}
+                    onChange={(e) => onChange(id, { glitchModeId: parseInt(e.target.value, 10) })}
+                    className="w-full mb-2 px-1 py-1 text-xs bg-gray-900 border border-gray-600 rounded text-white"
+                >
+                    {GLITCH_CATEGORIES.map(c => (
+                        <optgroup key={c} label={GLITCH_CATEGORY_LABELS[c]}>
+                            {GLITCH_MODES.filter(m => m.category === c).map(m => (
+                                <option key={m.id} value={m.id}>{glitchModeLabel(m.id)}</option>
+                            ))}
+                        </optgroup>
+                    ))}
+                </select>
+            )}
+            {showIntensity && (
+                <div className="flex items-center gap-2 mb-2">
+                    <label className="text-[10px] text-gray-400 whitespace-nowrap" title="Leave at 'user' to keep the Glitch tab intensity">
+                        Intensity {glitchIntensity === undefined ? '(user)' : `${Math.round(glitchIntensity * 100)}%`}
+                    </label>
+                    <input
+                        aria-label="Glitch intensity"
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={glitchIntensity ?? 0.22}
+                        onChange={(e) => onChange(id, { glitchIntensity: e.currentTarget.valueAsNumber })}
+                        className="nodrag w-full accent-orange-500"
+                    />
+                    {glitchIntensity !== undefined && (
+                        <button className="text-[10px] text-gray-400 hover:text-white" title="Use the Glitch tab intensity" onClick={() => onChange(id, { glitchIntensity: undefined })}>×</button>
+                    )}
+                </div>
+            )}
+            <div className="flex items-center gap-2">
+                <label className="text-[10px] text-gray-400 whitespace-nowrap">Duration (s)</label>
+                <input
+                    type="number"
+                    step={0.1}
+                    min={0}
+                    value={durationSeconds ?? ''}
+                    onChange={(e) => {
+                        const val = parseFloat(e.target.value);
+                        onChange(id, { durationSeconds: isNaN(val) ? undefined : val });
+                    }}
+                    className="w-full px-1 py-1 text-xs bg-gray-900 border border-gray-600 rounded text-white"
+                    placeholder="auto-advance"
+                    title="Advance after this duration unless an outgoing trigger fires earlier."
+                />
+            </div>
+            <Handle type="source" position={Position.Right} id="out" />
+        </div>
+    );
+}
+
 const nodeTypes = {
     start: StartNode,
     scene: SceneNodeComponent,
@@ -643,6 +750,7 @@ const nodeTypes = {
     condition: ConditionNodeComponent,
     overlay: OverlayNodeComponent,
     transition: TransitionNodeComponent,
+    glitch: GlitchNodeComponent,
 };
 
 interface SceneEditorProps {
@@ -988,6 +1096,10 @@ export default function SceneEditor({ shaderCatalog }: SceneEditorProps) {
                     overlayBlendMode: data?.overlayBlendMode,
                     transitionEffect: data?.transitionEffect,
                     transitionDuration: data?.transitionDuration,
+                    glitchAction: data?.glitchAction,
+                    glitchModeId: data?.glitchModeId,
+                    glitchCategory: data?.glitchCategory,
+                    glitchIntensity: data?.glitchIntensity,
                 },
             };
         });
@@ -1371,6 +1483,26 @@ export default function SceneEditor({ shaderCatalog }: SceneEditorProps) {
         setNodes(prev => [...prev, newNode]);
     };
 
+    const addGlitchNode = () => {
+        const id = generateId();
+        const newNode: Node = {
+            id,
+            type: 'glitch',
+            position: { x: 250, y: 150 + nodes.length * 20 },
+            data: {
+                glitchAction: 'auto',
+                glitchCategory: 'pool',
+                onChange: (nid: string, partial: any) => {
+                    setNodes(prev => prev.map(node =>
+                        node.id === nid ? { ...node, data: { ...node.data, ...partial } } : node
+                    ));
+                },
+                onDelete: removeNode,
+            },
+        };
+        setNodes(prev => [...prev, newNode]);
+    };
+
     const addConditionNode = () => {
         const id = generateId();
         const newNode: Node = {
@@ -1605,6 +1737,9 @@ export default function SceneEditor({ shaderCatalog }: SceneEditorProps) {
                     </button>
                     <button onClick={addTransitionNode} className="flex items-center gap-1 px-3 py-1.5 bg-pink-700 hover:bg-pink-600 rounded text-sm" title="Place between two Scene nodes to choose how the shader switch looks">
                         <PlusIcon className="w-4 h-4" /> Transition
+                    </button>
+                    <button onClick={addGlitchNode} className="flex items-center gap-1 px-3 py-1.5 bg-orange-700 hover:bg-orange-600 rounded text-sm" title="Change the glitch layer from this point of the scene on">
+                        <PlusIcon className="w-4 h-4" /> Glitch
                     </button>
                     <span className="text-xs text-gray-400 ml-2">Drag to connect nodes. New connections advance immediately; click an edge to set its timing or trigger.</span>
                 </div>

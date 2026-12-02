@@ -9,12 +9,12 @@ import { getTabMappings, waitForTabMapping } from '@src/helpers/tabMappingServic
 import { parseRenderTarget } from '@src/helpers/renderTarget';
 import { AnalyzerMesh } from './AnalyzerMesh';
 import { useChromeStorageLocal } from '@eamonwoortman/use-chrome-storage';
-import { SETTINGS_SPEEDDIVIDER, SETTINGS_VOLUME_AMPLIFIER, SETTINGS_WEBCAM, SETTINGS_WEBCAM_AUDIO, STATE_CURRENT_SHADER, STATE_SHADERNAME, STATE_SHOWSHADERCREDITS, SETTINGS_SHOW_TAB_TITLE, SETTINGS_SHOW_FPS, SETTINGS_RANDOMIZE_BEAT, SETTINGS_RANDOMIZE_BEAT_INTERVAL, SETTINGS_SHADER_FADE, SETTINGS_RENDER_SCALE, SETTINGS_VR_RENDER_SCALE, SETTINGS_VR_ENABLED, SETTINGS_DISPLAY_CAPTURE, SETTINGS_MIDI_ENABLED, SETTINGS_JOYSTICK_ENABLED, SETTINGS_DEBUG_LOGGING, SETTINGS_EQ_GAINS, SETTINGS_EQ_APPLY_TO_OUTPUT, SETTINGS_SOUND_BUFFER, STATE_SCENE_PLAYING, SETTINGS_TRACK_SYNC, STATE_OVERLAY } from '@src/storage/storageConstants';
+import { SETTINGS_SPEEDDIVIDER, SETTINGS_VOLUME_AMPLIFIER, SETTINGS_WEBCAM, SETTINGS_WEBCAM_AUDIO, STATE_CURRENT_SHADER, STATE_SHADERNAME, STATE_SHOWSHADERCREDITS, SETTINGS_SHOW_TAB_TITLE, SETTINGS_SHOW_FPS, SETTINGS_RANDOMIZE_BEAT, SETTINGS_RANDOMIZE_BEAT_INTERVAL, SETTINGS_SHADER_FADE, SETTINGS_RENDER_SCALE, SETTINGS_VR_RENDER_SCALE, SETTINGS_VR_ENABLED, SETTINGS_DISPLAY_CAPTURE, SETTINGS_MIDI_ENABLED, SETTINGS_JOYSTICK_ENABLED, SETTINGS_DEBUG_LOGGING, SETTINGS_EQ_GAINS, SETTINGS_EQ_APPLY_TO_OUTPUT, SETTINGS_SOUND_BUFFER, STATE_SCENE_PLAYING, SETTINGS_TRACK_SYNC, STATE_OVERLAY, STATE_GLITCH } from '@src/storage/storageConstants';
 import { initDebugCache, updateDebugCache, logger } from '@src/helpers/logger';
 import "../css/app.css";
 import css from "./styles.module.css";
 import { defaultShader, MEDIA_POSITION, MEDIA_SYNC_HINT, SIDEPANEL_CLOSE } from '@src/helpers/constants';
-import type { ShaderObject, OverlayState, TabInfo } from "@src/helpers/types";
+import type { ShaderObject, OverlayState, TabInfo, GlitchSceneState } from "@src/helpers/types";
 
 const EQ_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 const EQ_DEFAULT_GAINS: number[] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -142,6 +142,7 @@ const App: React.FC = () => {
     // Synced states
     const [currentShader] = useChromeStorageLocal<ShaderObject>(STATE_CURRENT_SHADER, defaultShader);
     const [overlay] = useChromeStorageLocal<OverlayState | null>(STATE_OVERLAY, null);
+    const [glitchSceneState] = useChromeStorageLocal<GlitchSceneState>(STATE_GLITCH, null);
     const [speedDivider] = useChromeStorageLocal(SETTINGS_SPEEDDIVIDER, 25);
     const [useWebcam] = useChromeStorageLocal(SETTINGS_WEBCAM, false);
     const [useWebcamAudio] = useChromeStorageLocal(SETTINGS_WEBCAM_AUDIO, false);
@@ -664,6 +665,7 @@ const App: React.FC = () => {
                 videoElement={videoRef.current} 
                 shaderObject={currentShader} 
                 overlay={overlay}
+                glitchSceneState={glitchSceneState}
                 speedDivider={speedDivider}
                 randomizeBeat={randomizeBeat}
                 randomizeBeatInterval={randomizeBeatInterval}

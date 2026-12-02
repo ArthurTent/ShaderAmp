@@ -13,6 +13,8 @@ import {
     MIDI_TEXTURE_WIDTH,
 } from "./constants";
 import type { TUniform } from "./types";
+import type { GlitchController } from "./glitchRuntime";
+import { dispatchGlitchTarget, isGlitchTarget } from "./glitchMappingActions";
 
 const SPECIAL_KEY_CODES: Record<string, number> = {
     Space: 32,
@@ -64,6 +66,7 @@ export type JoystickDispatchContext = {
     tuniform: TUniform | undefined;
     getMainUniforms: () => TUniform | undefined;
     resetTime: (u: TUniform) => void;
+    glitch?: GlitchController;
 };
 
 /**
@@ -81,6 +84,7 @@ export function processJoystickEvent(ctx: JoystickDispatchContext) {
         tuniform,
         getMainUniforms,
         resetTime,
+        glitch,
     } = ctx;
 
     for (const mapping of mappings) {
@@ -121,7 +125,16 @@ export function processJoystickEvent(ctx: JoystickDispatchContext) {
             shouldTrigger = true;
         }
 
-        if (target === "prevShader") {
+        if (isGlitchTarget(target)) {
+            dispatchGlitchTarget(
+                target,
+                evtIsButton
+                    ? { kind: "button", pressed: isPress }
+                    : { kind: "fader", value01: Math.max(0, Math.min(1, rawNorm)), mapped },
+                mapping,
+                glitch
+            );
+        } else if (target === "prevShader") {
             if (shouldTrigger) browser.runtime.sendMessage({ command: PREV_SHADER }).catch(() => {});
         } else if (target === "nextShader") {
             if (shouldTrigger) browser.runtime.sendMessage({ command: NEXT_SHADER }).catch(() => {});
@@ -216,6 +229,7 @@ export type MidiDispatchContext = {
     tuniform: TUniform | undefined;
     getMainUniforms: () => TUniform | undefined;
     resetTime: (u: TUniform) => void;
+    glitch?: GlitchController;
 };
 
 const TOGGLE_STORAGE_MAP: Record<string, { key: string; defaultVal?: boolean }> = {
@@ -245,6 +259,7 @@ export function processMidiEvent(ctx: MidiDispatchContext) {
         tuniform,
         getMainUniforms,
         resetTime,
+        glitch,
     } = ctx;
 
     for (const mapping of mappings) {
@@ -270,7 +285,16 @@ export function processMidiEvent(ctx: MidiDispatchContext) {
         }
         const target = mapping.target;
 
-        if (target === "prevShader") {
+        if (isGlitchTarget(target)) {
+            dispatchGlitchTarget(
+                target,
+                mapping.source.type === "noteon"
+                    ? { kind: "button", pressed: evt.type === "noteon" }
+                    : { kind: "fader", value01: evt.value / 127, mapped },
+                mapping,
+                glitch
+            );
+        } else if (target === "prevShader") {
             if (evt.type === "noteon") browser.runtime.sendMessage({ command: PREV_SHADER }).catch(() => {});
         } else if (target === "nextShader") {
             if (evt.type === "noteon") browser.runtime.sendMessage({ command: NEXT_SHADER }).catch(() => {});

@@ -9,7 +9,7 @@ import type {
     WebGLCubeRenderTarget,
     WebGLRenderTarget,
 } from "three";
-import type { ShaderObject, OverlayState } from "@src/helpers/types";
+import type { ShaderObject, OverlayState, GlitchSceneState } from "@src/helpers/types";
 import type { TransitionEffect } from "@src/helpers/ShaderTransitionPass";
 import type { GlitchLayerSize } from "@src/helpers/ShaderGlitchPass";
 import type { TrackPositionSample } from "@src/helpers/trackSync";
@@ -61,6 +61,8 @@ export type AnalyzerMeshProps = {
     soundBufferEnabled?: boolean;
     applyShaderAmpGlitchLayer?: boolean;
     shaderAmpGlitchSize?: GlitchLayerSize;
+    /** Glitch override from the scene controller (STATE_GLITCH); null = user settings. */
+    glitchSceneState?: GlitchSceneState;
     onShaderChangeRequested?: () => void;
     sceneBeatEnabled?: boolean;
     onSceneBeat?: () => void;
