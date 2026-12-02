@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef, useMemo } from "react";
+import React, { useCallback, useEffect, useState, useRef, useMemo } from "react";
 import browser from "webextension-polyfill";
 import { useFrame, useThree } from "@react-three/fiber";
 import type { ShaderUniform } from "@src/helpers/types";
@@ -29,7 +29,7 @@ import {
 } from "three";
 import { fetchFragmentShader, getShaderLoadIdentity } from "@src/helpers/shaderActions";
 import { getEditedShader } from "@src/helpers/shaderStorage";
-import { DECR_TIME, INCR_TIME, RESET_TIME, SET_TIME, MEDIA_CONTROL } from "@src/helpers/constants";
+import { DECR_TIME, INCR_TIME, RESET_TIME, SET_TIME, MEDIA_CONTROL, GLITCH_PREVIEW } from "@src/helpers/constants";
 import { interpolatePosition, isSampleUsable, stepSyncedClock } from "@src/helpers/trackSync";
 import { wrapTime, wrappedDiff } from "@src/helpers/videoSync";
 import { SoundShaderEngine, SoundChannelResolver, ShaderTimeSample } from "./soundShaderEngine";
@@ -43,8 +43,10 @@ import { hasMainVR, injectRuntimeWrappers, VR_VERTEX_SHADER, CINEMA_ASPECT, cine
 import { resizeRenderTargetPreserving } from "./renderTargetResize";
 import { smoothFrameRate } from "@src/helpers/frameRate";
 import { createGamepadUniformValue, fillGamepadUniform, readFirstGamepad } from "@src/helpers/gamepadUniform";
-import { ShaderTransitionPass, TransitionEffect, TRANSITION_EFFECT_CONFIGS } from "@src/helpers/ShaderTransitionPass";
-import { ShaderGlitchPass, type GlitchLayerSize } from "@src/helpers/ShaderGlitchPass";
+import { ShaderTransitionPass, TransitionEffect, TRANSITION_EFFECT_CONFIGS, BUILTIN_TRANSITION_EFFECTS } from "@src/helpers/ShaderTransitionPass";
+import { ShaderGlitchPass } from "@src/helpers/ShaderGlitchPass";
+import { glitchTransitionMode } from "@src/helpers/glitchModes";
+import { GlitchRuntime } from "./analyzer/glitchRuntime";
 import { loadOverlayChannels, OverlayChannelResources } from "./overlayChannels";
 import type { MidiMappings, JoystickMappings } from "@src/helpers/types";
 import { logger } from "@src/helpers/logger";
@@ -123,6 +125,7 @@ export const AnalyzerMesh = ({
     trackSampleRef,
     vrActive = false,
     overlay = null,
+    glitchSceneState = null,
 }: AnalyzerMeshProps) => {
     const fftSize = shaderObject.metaData?.fftSize || DEFAULT_FFT_SIZE;
     const frequencyBinCount = fftSize / 2;
@@ -133,18 +136,46 @@ export const AnalyzerMesh = ({
     const transitionPassRef = useRef<ShaderTransitionPass | null>(null);
     const glitchPassRef = useRef<ShaderGlitchPass | null>(null);
 
-    const [storedGlitchEnabled, setStoredGlitchEnabled] = useState<boolean>(true);
-    const [storedGlitchSize, setStoredGlitchSize] = useState<GlitchLayerSize>("random");
-    const glitchEnabled = applyShaderAmpGlitchLayer !== undefined ? applyShaderAmpGlitchLayer : storedGlitchEnabled;
-    const glitchSize: GlitchLayerSize = shaderAmpGlitchSize ?? storedGlitchSize;
-    const applyGlitchLayerRef = useRef<boolean>(glitchEnabled);
-    applyGlitchLayerRef.current = glitchEnabled;
-    const glitchLayerSizeRef = useRef<GlitchLayerSize>(glitchSize);
-    glitchLayerSizeRef.current = glitchSize;
+    // Effective glitch state: user settings < scene override < live MIDI/joystick input.
+    const glitchRuntimeRef = useRef<GlitchRuntime>(new GlitchRuntime());
+    const glitchRuntime = glitchRuntimeRef.current;
+    // Whether the glitch material is currently on screen (flips when the pass goes idle/active).
+    const [glitchLayerShown, setGlitchLayerShown] = useState<boolean>(false);
+    const glitchLayerShownRef = useRef<boolean>(false);
+    glitchLayerShownRef.current = glitchLayerShown;
+    // Glitch transition armed for the running shader transition: undefined = none, null = pool pick, n = mode.
+    const glitchTransitionRef = useRef<number | null | undefined>(undefined);
+
+    const onGlitchSettings = useCallback(
+        (partial: Parameters<GlitchRuntime["updateSettings"]>[0]) => {
+            // Explicit props (embedding hosts) win over stored settings.
+            if (applyShaderAmpGlitchLayer !== undefined) partial = { ...partial, auto: applyShaderAmpGlitchLayer };
+            if (shaderAmpGlitchSize !== undefined) partial = { ...partial, size: shaderAmpGlitchSize };
+            glitchRuntime.updateSettings(partial);
+        },
+        [glitchRuntime, applyShaderAmpGlitchLayer, shaderAmpGlitchSize]
+    );
 
     useEffect(() => {
-        glitchPassRef.current?.setSize(glitchSize);
-    }, [glitchSize]);
+        const partial: Parameters<GlitchRuntime["updateSettings"]>[0] = {};
+        if (applyShaderAmpGlitchLayer !== undefined) partial.auto = applyShaderAmpGlitchLayer;
+        if (shaderAmpGlitchSize !== undefined) partial.size = shaderAmpGlitchSize;
+        if (Object.keys(partial).length > 0) glitchRuntime.updateSettings(partial);
+    }, [glitchRuntime, applyShaderAmpGlitchLayer, shaderAmpGlitchSize]);
+
+    useEffect(() => {
+        glitchRuntime.setSceneState(glitchSceneState);
+    }, [glitchRuntime, glitchSceneState]);
+
+    useEffect(() => {
+        const handler = (msg: any) => {
+            if (msg?.command === GLITCH_PREVIEW && typeof msg.modeId === "number") {
+                glitchRuntime.preview(msg.modeId);
+            }
+        };
+        browser.runtime.onMessage.addListener(handler);
+        return () => browser.runtime.onMessage.removeListener(handler);
+    }, [glitchRuntime]);
 
     const activeTransitionDurationRef = useRef<number>(transitionDuration);
     const [isPreparingTransition, setIsPreparingTransition] = useState<boolean>(false);
@@ -280,8 +311,7 @@ export const AnalyzerMesh = ({
     usePointerUniform(threeProps, gl, renderScale, mouseClickFrameRef);
     useKeyboardUniform(threeProps, keyboardStateRef);
     useStorageSettings({
-        setStoredGlitchEnabled,
-        setStoredGlitchSize,
+        onGlitchSettings,
         joystickEnabledRef,
         joystickMappingsRef,
         midiEnabledRef,
@@ -306,6 +336,7 @@ export const AnalyzerMesh = ({
         joystickStateRef,
         getMainUniforms: () => matRef.current?.uniforms as TUniform | undefined,
         resetTime,
+        glitch: glitchRuntime,
     });
     useMidiSubscription({
         threeProps,
@@ -319,6 +350,7 @@ export const AnalyzerMesh = ({
         eqGainsRef,
         getMainUniforms: () => matRef.current?.uniforms as TUniform | undefined,
         resetTime,
+        glitch: glitchRuntime,
     });
 
     useEffect(() => {
@@ -342,9 +374,10 @@ export const AnalyzerMesh = ({
                 width,
                 height,
                 threeProps?.tuniform?.iAudioData?.value,
-                glitchLayerSizeRef.current
+                glitchRuntime.getSettings().size
             );
             glitchPassRef.current = pass;
+            glitchRuntime.attach(pass);
             ShaderTransitionPass.precompileShaders(gl, camera, [pass.material]);
         } else {
             glitchPassRef.current.resize(width, height);
@@ -362,6 +395,7 @@ export const AnalyzerMesh = ({
         return () => {
             transitionPassRef.current?.dispose();
             transitionPassRef.current = null;
+            glitchRuntime.attach(null);
             glitchPassRef.current?.dispose();
             glitchPassRef.current = null;
             prewarmedRef.current?.material.dispose();
@@ -547,27 +581,44 @@ export const AnalyzerMesh = ({
         if (!pass) return;
         pass.resetTransitionCapture();
         const sceneEffect = sceneTransitionEffectFor(shaderObject?.transition);
+        let glitchMode = glitchTransitionMode(shaderObject?.transition?.effect);
+        // "Random" transitions can also roll a glitch transition when the user opted in.
+        const rollGlitch = () =>
+            glitchRuntime.getSettings().inTransitions && Math.random() < 1 / (BUILTIN_TRANSITION_EFFECTS.length + 1);
         let chosen: TransitionEffect = TransitionEffect.CustomShader;
         if (sceneEffect !== undefined) {
             pass.setTransitionType(sceneEffect);
             chosen = sceneEffect;
         } else if (shaderObject?.transition?.effect === "random") {
-            chosen = pass.pickRandomTransition();
+            if (rollGlitch()) {
+                glitchMode = null;
+                chosen = TransitionEffect.FadeSmooth;
+                pass.setTransitionType(chosen);
+            } else {
+                chosen = pass.pickRandomTransition();
+            }
         } else if (!customTransitionShader) {
             if (transitionEffect !== undefined) {
                 pass.setTransitionType(transitionEffect);
                 chosen = transitionEffect;
+            } else if (rollGlitch()) {
+                glitchMode = null;
+                chosen = TransitionEffect.FadeSmooth;
+                pass.setTransitionType(chosen);
             } else {
                 chosen = pass.pickRandomTransition();
             }
         }
+        glitchTransitionRef.current = glitchMode;
+        glitchPassRef.current?.setExternalEnvelope(null);
         const cfg = TRANSITION_EFFECT_CONFIGS[chosen];
         logger.renderer.log(
             "ShaderTransitionPass",
-            "Transition started: %s (%s) | freezeOutgoing=%s",
+            "Transition started: %s (%s) | freezeOutgoing=%s | glitch=%s",
             cfg.name,
             chosen,
-            cfg.freezeOutgoing
+            cfg.freezeOutgoing,
+            glitchMode === undefined ? "none" : glitchMode === null ? "pool" : glitchMode
         );
     };
 
@@ -1160,6 +1211,7 @@ export const AnalyzerMesh = ({
             }
 
             if (newFadeProgress >= 1.0) {
+                glitchTransitionRef.current = undefined;
                 setIsTransitioning(false);
                 setPreviousShaderName("");
                 if (previousMatRef.current) {
@@ -1761,8 +1813,25 @@ export const AnalyzerMesh = ({
 
         const activeStageMaterial: ShaderMaterial | null =
             isTransitioning && transitionPass ? transitionPass.activeMaterial : matRef.current;
-        if (compositeTransition && applyGlitchLayerRef.current && glitchPassRef.current && activeStageMaterial) {
-            glitchPassRef.current.render(
+        const glitchPass = glitchPassRef.current;
+        if (glitchPass) {
+            // Glitch transition: drive the glitch from the transition progress (peaks mid-way).
+            if (isTransitioning && transitionPass && glitchTransitionRef.current !== undefined) {
+                glitchPass.setExternalEnvelope(Math.sin(Math.PI * currentFadeProgress), glitchTransitionRef.current);
+            } else {
+                glitchPass.setExternalEnvelope(null);
+            }
+        }
+        // Flat mode always presents through the glitch pass (an idle pass is a clean passthrough).
+        // Skipping it while idle showed the main mesh directly, which renders black on this branch.
+        const glitchNeeded = compositeTransition && !!glitchPass;
+        if (glitchNeeded !== glitchLayerShownRef.current) {
+            glitchLayerShownRef.current = glitchNeeded;
+            setGlitchLayerShown(glitchNeeded);
+        }
+        // Keep rendering while the glitch material is still on screen so it never shows a stale frame.
+        if (compositeTransition && glitchPass && activeStageMaterial && (glitchNeeded || glitchLayerShown)) {
+            glitchPass.render(
                 gl,
                 activeStageMaterial,
                 tuniform.iTime.value,
@@ -1782,7 +1851,7 @@ export const AnalyzerMesh = ({
     const previousIsVR = !!previousMatRef.current?.fragmentShader?.includes("iVRMode");
     const previousMode: "flat" | "vr" | "cinema" = !xrPresenting ? "flat" : previousIsVR ? "vr" : "cinema";
     const transitionComposite = isTransitioning && compositeTransition ? transitionPassRef.current : null;
-    const glitchActive = compositeTransition && glitchEnabled && !!glitchPassRef.current;
+    const glitchActive = compositeTransition && glitchLayerShown && !!glitchPassRef.current;
     const showPreviousMesh = !!previousMatRef.current && (isPreparingTransition || (isTransitioning && !transitionComposite));
     const showCurrentMesh = !isPreparingTransition && !transitionComposite;
 

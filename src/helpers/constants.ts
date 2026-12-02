@@ -17,6 +17,8 @@ export const SET_TIME = "SET_TIME";
 // with the visualizer's command handler)
 export const MEDIA_POSITION = "MEDIA_POSITION";
 export const MEDIA_CONTROL = "MEDIA_CONTROL";
+/** Options page → renderer: briefly preview one glitch mode. Payload: { command, modeId }. */
+export const GLITCH_PREVIEW = "GLITCH_PREVIEW";
 export const MEDIA_SYNC_HINT = "MEDIA_SYNC_HINT";
 export const INCR_TIME = "INCR_TIME";
 export const DECR_TIME = "DECR_TIME";

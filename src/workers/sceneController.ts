@@ -1,9 +1,10 @@
 import browser from "webextension-polyfill";
 import { getStorage, setStorage, setStorageMany } from "@src/storage/storage";
-import { STATE_CURRENT_SHADER, STATE_SCENES, STATE_ACTIVE_SCENE_ID, STATE_SCENE_PLAYING, STATE_SCENE_PLAY_MODE, STATE_SCENE_CURRENT_NODE_ID, STATE_SCENE_GRAPH_BEAT_COUNT, STATE_SCENE_NODE_START_TIME, STATE_SCENE_NODE_BEAT_COUNT, STATE_SCENE_CLOCK_PAUSED, STATE_SCENE_HOLD, STATE_OVERLAY } from "@src/storage/storageConstants";
+import { STATE_CURRENT_SHADER, STATE_SCENES, STATE_ACTIVE_SCENE_ID, STATE_SCENE_PLAYING, STATE_SCENE_PLAY_MODE, STATE_SCENE_CURRENT_NODE_ID, STATE_SCENE_GRAPH_BEAT_COUNT, STATE_SCENE_NODE_START_TIME, STATE_SCENE_NODE_BEAT_COUNT, STATE_SCENE_CLOCK_PAUSED, STATE_SCENE_HOLD, STATE_OVERLAY, STATE_GLITCH } from "@src/storage/storageConstants";
 import { RESET_TIME } from "@src/helpers/constants";
-import type { SceneGraph, SceneNode, SceneEdge, SceneTrigger, SceneCondition, ShaderObject, ShaderOptions, OverlayState, OverlayBlendMode, ShaderTransitionSpec } from "@src/helpers/types";
+import type { SceneGraph, SceneNode, SceneEdge, SceneTrigger, SceneCondition, ShaderObject, ShaderOptions, OverlayState, OverlayBlendMode, ShaderTransitionSpec, GlitchSceneState } from "@src/helpers/types";
 import { buildTransitionSpec } from "@src/helpers/sceneTransition";
+import { buildGlitchSceneState } from "@src/helpers/glitchModes";
 import WorkerState from "./workerState";
 import { relayMediaControl } from "@src/helpers/mediaControlRelay";
 import { logger } from "@src/helpers/logger";
@@ -87,6 +88,10 @@ export class SceneController {
     // over the scene layer (desiredOverlay); releasing it restores the scene's.
     private manualOverlay: { ref: string; state: OverlayState } | null = null;
     private lastWrittenOverlayJson: string | undefined = undefined;
+    // Glitch override set by Glitch nodes (persists until another Glitch node
+    // changes it); null hands control back to the user's glitch settings.
+    private desiredGlitch: GlitchSceneState = null;
+    private lastWrittenGlitchJson: string | undefined = undefined;
     // Set by a Transition node, consumed by the next Scene node (one switch only).
     private pendingTransition: ShaderTransitionSpec | null = null;
 
@@ -180,7 +185,9 @@ export class SceneController {
             this.sceneHold = false;
             this.hasTicked = false;
             this.desiredOverlay = null;
+            this.desiredGlitch = null;
             await this.flushOverlay();
+            await this.flushGlitch();
             await this.clearPersistedSceneState();
             return;
         }
@@ -343,6 +350,7 @@ export class SceneController {
     // can enter several nodes per tick and must not write per hop.
     private async persistIfChanged() {
         await this.flushOverlay();
+        await this.flushGlitch();
         const snap = JSON.stringify([this.currentNodeId, this.nodeStartShaderTime, this.nodeBeatCount, this.graphBeatCount]);
         if (snap === this.lastPersistedSnapshot) return;
         this.lastPersistedSnapshot = snap;
@@ -363,6 +371,7 @@ export class SceneController {
         const firstEdge = scene.edges.find(e => e.source === start.id);
         if (firstEdge) {
             this.desiredOverlay = null;
+            this.desiredGlitch = null;
             await this.enterNode(firstEdge.target, scene);
             await this.evaluateChain(scene, firstEdge.target, this.lastShaderTime, { enter: true });
         }
@@ -389,7 +398,17 @@ export class SceneController {
         } else if (node.type === 'transition') {
             this.pendingTransition = buildTransitionSpec(node.data.transitionEffect, node.data.transitionDuration);
             logger.background.log('Scene', 'next transition: %s', JSON.stringify(this.pendingTransition));
+        } else if (node.type === 'glitch') {
+            this.desiredGlitch = buildGlitchSceneState(node.data);
+            logger.background.log('Scene', 'glitch state: %s', JSON.stringify(this.desiredGlitch));
         }
+    }
+
+    private async flushGlitch() {
+        const json = JSON.stringify(this.desiredGlitch);
+        if (json === this.lastWrittenGlitchJson) return;
+        this.lastWrittenGlitchJson = json;
+        await setStorage(STATE_GLITCH, this.desiredGlitch);
     }
 
     private async flushOverlay() {
@@ -533,7 +552,7 @@ export class SceneController {
                 }
 
                 // Scene/overlay-node auto-advance after its duration.
-                if (target === null && (node.type === 'scene' || node.type === 'overlay') && node.data.durationSeconds && elapsed >= node.data.durationSeconds && outgoing.length > 0) {
+                if (target === null && (node.type === 'scene' || node.type === 'overlay' || node.type === 'glitch') && node.data.durationSeconds && elapsed >= node.data.durationSeconds && outgoing.length > 0) {
                     target = outgoing[0].target;
                 }
             }
@@ -806,6 +825,7 @@ export class SceneController {
                 const virtualEnd = await this.evaluateChain(scene, firstEdge.target, this.lastShaderTime, { enter: false });
                 if (virtualEnd && virtualEnd !== this.currentNodeId) {
                     this.desiredOverlay = null;
+                    this.desiredGlitch = null;
                     await this.enterNode(firstEdge.target, scene);
                     await this.evaluateChain(scene, firstEdge.target, this.lastShaderTime, { enter: true });
                 }
@@ -896,6 +916,7 @@ export class SceneController {
             const firstEdge = scene && start ? scene.edges.find(e => e.source === start.id) : null;
             if (scene && firstEdge) {
                 this.desiredOverlay = null;
+                this.desiredGlitch = null;
                 await this.enterNode(firstEdge.target, scene);
                 await this.evaluateChain(scene, firstEdge.target, time, { enter: true });
             }

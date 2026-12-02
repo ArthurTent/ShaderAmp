@@ -63,7 +63,7 @@ const originalFetch = globalThis.fetch;
 let renderer: ReactTestRenderer;
 let stored: Record<string, any>;
 
-async function openEditor(type: 'scene' | 'uniform', data: SceneNode['data'] = {}) {
+async function openEditor(type: 'scene' | 'uniform' | 'glitch' | 'transition', data: SceneNode['data'] = {}) {
     const scene: SceneGraph = {
         id: 'test-scene',
         name: 'Test scene',
@@ -185,4 +185,29 @@ describe.each(['scene', 'uniform'] as const)('%s node overrides', (type) => {
         expect(data.shaderRef).toBe('B.frag');
         expect(data.uniformOverrides).toEqual({});
     });
+});
+
+it('persists glitch node fields', async () => {
+    await openEditor('glitch', { glitchAction: 'auto', glitchCategory: 'pool' });
+    await act(async () => {
+        node().findByProps({ 'aria-label': 'Glitch action' }).props.onChange({ target: { value: 'lock' } });
+    });
+    await act(async () => {
+        node().findByProps({ 'aria-label': 'Glitch effect' }).props.onChange({ target: { value: '31' } });
+    });
+    await act(async () => {
+        node().findByProps({ 'aria-label': 'Glitch intensity' }).props.onChange({ currentTarget: { valueAsNumber: 0.7 } });
+    });
+    const data = await save();
+    expect(data).toMatchObject({ glitchAction: 'lock', glitchModeId: 31, glitchIntensity: 0.7 });
+});
+
+it('offers per-mode glitch transitions in the Transition node', async () => {
+    await openEditor('transition', { transitionEffect: 'glitch:8' });
+    const select = node().findByProps({ 'aria-label': 'Transition effect' });
+    const values = select.findAllByType('option').map(o => o.props.value);
+    expect(values).toContain('glitch');
+    expect(values).toContain('glitch:47');
+    expect(select.props.value).toBe('glitch:8');
+    expect((await save()).transitionEffect).toBe('glitch:8');
 });

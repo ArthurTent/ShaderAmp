@@ -12,6 +12,7 @@ import ShaderEditorModal from './ShaderEditorModal';
 import SceneEditor from './SceneEditor';
 import MediaTab from './MediaTab';
 import MidiTab from './MidiTab';
+import GlitchTab from './GlitchTab';
 import { PlusIcon } from "@heroicons/react/24/outline";
 import { generateShaderId } from "@src/helpers/shaderStorage";
 
@@ -31,7 +32,7 @@ const OptionsContent: React.FC = () => {
     const [editorImportId, setEditorImportId] = React.useState<string | undefined>(undefined);
     const [editorIsCustom, setEditorIsCustom] = React.useState(false);
     const [editorCustomId, setEditorCustomId] = React.useState<string | undefined>(undefined);
-    const [activeTab, setActiveTab] = useState<'shaders' | 'scenes' | 'media' | 'midi'>('shaders');
+    const [activeTab, setActiveTab] = useState<'shaders' | 'scenes' | 'media' | 'glitch' | 'midi'>('shaders');
 
     const handleOnShaderListClick = (shaderIndex: number) => {
         setShaderIndex(shaderIndex);
@@ -131,6 +132,12 @@ const OptionsContent: React.FC = () => {
                         Media
                     </button>
                     <button
+                        onClick={() => setActiveTab('glitch')}
+                        className={`px-4 py-2 text-sm font-medium ${activeTab === 'glitch' ? 'text-indigo-400 border-b-2 border-indigo-400' : 'text-gray-400 hover:text-gray-200'}`}
+                    >
+                        Glitch
+                    </button>
+                    <button
                         onClick={() => setActiveTab('midi')}
                         className={`px-4 py-2 text-sm font-medium ${activeTab === 'midi' ? 'text-indigo-400 border-b-2 border-indigo-400' : 'text-gray-400 hover:text-gray-200'}`}
                     >
@@ -157,6 +164,9 @@ const OptionsContent: React.FC = () => {
             )}
             {activeTab === 'media' && (
                 <MediaTab />
+            )}
+            {activeTab === 'glitch' && (
+                <GlitchTab />
             )}
             {activeTab === 'midi' && (
                 <MidiTab shaderCatalog={shaderCatalog} />

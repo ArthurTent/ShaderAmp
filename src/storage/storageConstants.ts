@@ -23,6 +23,8 @@ export const STATE_SCENE_CLOCK_PAUSED = 'state.sceneClockPaused';
 export const STATE_SCENE_HOLD = 'state.sceneHold';
 // Overlay shader rendered on top of the current shader: OverlayState | null
 export const STATE_OVERLAY = 'state.overlay';
+// Glitch layer override written by the scene controller: GlitchSceneState | null
+export const STATE_GLITCH = 'state.glitch';
 
 // Setting keys
 export const SETTINGS_SPEEDDIVIDER = 'settings.speedDivider';
@@ -60,6 +62,18 @@ export const SETTINGS_AI_AUTO_APPLY = 'settings.aiAutoApply';
 /** Sites (scheme://hostname) where the user enabled the ShaderAmp virtual camera. */
 export const SETTINGS_VCAM_SITES = 'settings.vcamSites';
 
+// Glitch layer settings (legacy key names kept for backward compatibility)
+/** Automatic audio-driven random glitch bursts on/off (default true). */
+export const SETTINGS_APPLY_GLITCH_LAYER = 'applyShaderAmpGlitchLayer';
+/** Glitch tier/preset (GlitchLayerSize), drives strength scaling and burst timing. */
+export const SETTINGS_GLITCH_LAYER_SIZE = 'shaderAmpGlitchSize';
+/** number[] of glitch mode ids allowed in random bursts; null/undefined = preset pool. */
+export const SETTINGS_GLITCH_POOL = 'settings.glitchPool';
+/** Glitch master intensity 0..1 (default 0.22). */
+export const SETTINGS_GLITCH_INTENSITY = 'settings.glitchIntensity';
+/** When true, "random" shader transitions may also pick a glitch transition. */
+export const SETTINGS_GLITCH_IN_TRANSITIONS = 'settings.glitchInTransitions';
+
 // MIDI settings
 export const SETTINGS_MIDI_ENABLED = 'settings.midiEnabled';
 export const SETTINGS_MIDI_MAPPINGS = 'settings.midiMappings';
@@ -85,6 +99,25 @@ export const SETTINGS_UI_THEME = 'settings.uiTheme'; // 'classic' | 'audio'
 // Green skin section open/close state
 export const SETTINGS_UI_SPEED_OPEN = 'settings.ui.speedOpen';
 export const SETTINGS_UI_RANDOMIZE_OPEN = 'settings.ui.randomizeOpen';
+
+/** settings.* keys that "Reset settings" keeps: input mappings and user data, not visual/behaviour settings. */
+export const RESET_PRESERVED_SETTINGS: readonly string[] = [
+    SETTINGS_MIDI_MAPPINGS,
+    SETTINGS_JOYSTICK_MAPPINGS,
+    SETTINGS_AI_PROVIDER,
+    SETTINGS_GEMINI_API_KEY,
+    SETTINGS_GEMINI_MODEL,
+    SETTINGS_OPENROUTER_API_KEY,
+    SETTINGS_OPENROUTER_MODEL,
+    SETTINGS_OLLAMA_BASE_URL,
+    SETTINGS_OLLAMA_MODEL,
+    SETTINGS_AI_PROMPT_FIX,
+    SETTINGS_AI_PROMPT_GENERATE,
+    SETTINGS_AI_AUTO_APPLY,
+    SETTINGS_VCAM_SITES,
+    SETTINGS_UI_THEME,
+    SETTINGS_DOWNLOAD_SHADERTOY_ASSETS_CONFIRMED,
+];
 
 // Debug logging
 export const SETTINGS_DEBUG_LOGGING = 'settings.debugLogging';

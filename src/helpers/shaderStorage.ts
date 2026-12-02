@@ -7,8 +7,7 @@ const EDITED_IMPORTED_KEY = 'state.editedimported';
 const CUSTOM_SHADERS_KEY = 'state.customshaders';
 
 
-export const SETTINGS_APPLY_GLITCH_LAYER = 'applyShaderAmpGlitchLayer';
-export const SETTINGS_GLITCH_LAYER_SIZE = 'shaderAmpGlitchSize';
+export { SETTINGS_APPLY_GLITCH_LAYER, SETTINGS_GLITCH_LAYER_SIZE } from "@src/storage/storageConstants";
 
 
 // Type definitions

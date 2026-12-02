@@ -16,6 +16,7 @@ import { isOverlayTarget, dispatchOverlayTarget, createOverlayOpacityThrottle, o
 import { useOverlayShaderOptions, overlayTargetLabel, type OverlayShaderOption } from './useOverlayShaderOptions';
 import type { SceneGraph, MidiMapping, MidiMappings, MidiTarget, MidiMappingSource, ShaderUniform, JoystickMapping, JoystickMappings, JoystickTarget, JoystickMappingSource, ShaderCatalog } from '@src/helpers/types';
 import type { MidiInputInfo, MidiEvent } from '@src/helpers/midiService';
+import { GlitchTargetOptgroups, glitchTargetDefaults, glitchTargetHasRange, glitchTargetLabel } from './glitchTargetOptions';
 import type { JoystickInputInfo, JoystickEvent } from '@src/helpers/joystickService';
 
 const ACTION_TARGETS: { value: MidiTarget; label: string }[] = [
@@ -265,7 +266,7 @@ export default function MidiTab({ shaderCatalog }: { shaderCatalog: ShaderCatalo
     };
 
     const labelForTarget = (t: MidiTarget) =>
-        allTargets.find(x => x.value === t)?.label ?? sceneTargetLabel(t, scenes || []) ?? overlayTargetLabel(t, overlayOptions) ?? t;
+        allTargets.find(x => x.value === t)?.label ?? sceneTargetLabel(t, scenes || []) ?? overlayTargetLabel(t, overlayOptions) ?? glitchTargetLabel(t) ?? t;
 
     return (
         <div className="flex flex-col gap-6 p-4 max-w-2xl">
@@ -458,6 +459,9 @@ export default function MidiTab({ shaderCatalog }: { shaderCatalog: ShaderCatalo
                                                         setEditDraft(d => ({ ...d!, target: t, min: range.min, max: range.max }));
                                                     } else if (t.startsWith('eqBand:')) {
                                                         setEditDraft(d => ({ ...d!, target: t, min: -12, max: 12 }));
+                                                    } else if (glitchTargetDefaults(t)) {
+                                                        const g = glitchTargetDefaults(t)!;
+                                                        setEditDraft(d => ({ ...d!, target: t, min: g.min, max: g.max, step: g.step }));
                                                     } else if (t.startsWith('overlay:')) {
                                                         setEditDraft(d => ({ ...d!, target: t, overlayOpacity: d!.overlayOpacity ?? 1, overlayBlendMode: d!.overlayBlendMode ?? 'additive' }));
                                                     } else {
@@ -468,6 +472,7 @@ export default function MidiTab({ shaderCatalog }: { shaderCatalog: ShaderCatalo
                                                 {allTargets.map(t => (
                                                     <option key={t.value} value={t.value}>{t.label}</option>
                                                 ))}
+                                                <GlitchTargetOptgroups />
                                                 {(scenes || []).length > 0 && (
                                                     <optgroup label="Scenes">
                                                         {(scenes || []).map(s => (
@@ -485,7 +490,7 @@ export default function MidiTab({ shaderCatalog }: { shaderCatalog: ShaderCatalo
                                                 )}
                                             </select>
                                         </div>
-                                        {(editDraft.target === 'speedDivider' || editDraft.target === 'volumeAmplifier' || editDraft.target === 'randomizeTime' || editDraft.target === 'randomizeVariation' || editDraft.target === 'randomizeBeatInterval' || editDraft.target.startsWith('eqBand:') || editDraft.target.startsWith('uniform:')) && (
+                                        {(editDraft.target === 'speedDivider' || editDraft.target === 'volumeAmplifier' || editDraft.target === 'randomizeTime' || editDraft.target === 'randomizeVariation' || editDraft.target === 'randomizeBeatInterval' || editDraft.target.startsWith('eqBand:') || editDraft.target.startsWith('uniform:') || glitchTargetHasRange(editDraft.target)) && (
                                             <>
                                                 {uniformForTarget(editDraft.target) && (
                                                     <div className="w-full text-xs text-indigo-300 font-mono bg-gray-900/50 rounded px-2 py-1">
@@ -669,7 +674,7 @@ function JoystickSection({ customUniforms, overlayOptions }: { customUniforms: S
     ];
 
     const labelForTarget = (t: JoystickTarget) =>
-        allTargets.find(x => x.value === t)?.label ?? sceneTargetLabel(t, scenes || []) ?? overlayTargetLabel(t, overlayOptions) ?? t;
+        allTargets.find(x => x.value === t)?.label ?? sceneTargetLabel(t, scenes || []) ?? overlayTargetLabel(t, overlayOptions) ?? glitchTargetLabel(t) ?? t;
 
     const connectJoystick = React.useCallback(async () => {
         setStatus('connecting');
@@ -821,7 +826,7 @@ function JoystickSection({ customUniforms, overlayOptions }: { customUniforms: S
     const cancelEdit = () => { setEditingId(null); setEditDraft(null); };
 
     const showRangeForTarget = (t: JoystickTarget) =>
-        t === 'speedDivider' || t === 'volumeAmplifier' || t.startsWith('uniform:');
+        t === 'speedDivider' || t === 'volumeAmplifier' || t.startsWith('uniform:') || glitchTargetHasRange(t);
 
     return (
         <div className="flex flex-col gap-6 pt-6 border-t border-gray-700">
@@ -988,7 +993,10 @@ function JoystickSection({ customUniforms, overlayOptions }: { customUniforms: S
                                                 value={editDraft.target}
                                                 onChange={e => {
                                                     const t = e.target.value as JoystickTarget;
-                                                    if (t.startsWith('overlay:')) {
+                                                    const g = glitchTargetDefaults(t);
+                                                    if (g) {
+                                                        setEditDraft(d => ({ ...d!, target: t, min: g.min, max: g.max, buttonMode: d!.buttonMode ?? 'momentary' }));
+                                                    } else if (t.startsWith('overlay:')) {
                                                         setEditDraft(d => ({ ...d!, target: t, buttonMode: d!.buttonMode ?? 'momentary', overlayOpacity: d!.overlayOpacity ?? 1, overlayBlendMode: d!.overlayBlendMode ?? 'additive' }));
                                                     } else {
                                                         setEditDraft(d => ({ ...d!, target: t }));
@@ -998,6 +1006,7 @@ function JoystickSection({ customUniforms, overlayOptions }: { customUniforms: S
                                                 {allTargets.map(t => (
                                                     <option key={t.value} value={t.value}>{t.label}</option>
                                                 ))}
+                                                <GlitchTargetOptgroups />
                                                 {(scenes || []).length > 0 && (
                                                     <optgroup label="Scenes">
                                                         {(scenes || []).map(s => (

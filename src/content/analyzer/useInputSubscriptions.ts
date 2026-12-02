@@ -1,8 +1,12 @@
 import { useEffect, type MutableRefObject } from "react";
 import browser from "webextension-polyfill";
 import type { WebGLRenderer } from "three";
-import { SETTINGS_APPLY_GLITCH_LAYER, SETTINGS_GLITCH_LAYER_SIZE } from "@src/helpers/shaderStorage";
 import {
+    SETTINGS_APPLY_GLITCH_LAYER,
+    SETTINGS_GLITCH_LAYER_SIZE,
+    SETTINGS_GLITCH_POOL,
+    SETTINGS_GLITCH_INTENSITY,
+    SETTINGS_GLITCH_IN_TRANSITIONS,
     SETTINGS_MIDI_ENABLED,
     SETTINGS_MIDI_MAPPINGS,
     SETTINGS_ENABLE_IAMPLIFIED_TIME,
@@ -14,7 +18,8 @@ import {
     SETTINGS_TRACK_SYNC,
     SETTINGS_VIDEO_FOLLOW_TIME,
 } from "@src/storage/storageConstants";
-import type { GlitchLayerSize } from "@src/helpers/ShaderGlitchPass";
+import type { GlitchLayerSize } from "@src/helpers/glitchModes";
+import type { GlitchController, GlitchUserSettings } from "./glitchRuntime";
 import type { JoystickMappings, MidiMappings } from "@src/helpers/types";
 import type { JoystickEvent } from "@src/helpers/joystickService";
 import { createOverlayOpacityThrottle } from "@src/helpers/overlayMappingActions";
@@ -121,8 +126,7 @@ export function useKeyboardUniform(
 }
 
 export function useStorageSettings(params: {
-    setStoredGlitchEnabled: (v: boolean) => void;
-    setStoredGlitchSize: (v: GlitchLayerSize) => void;
+    onGlitchSettings: (partial: Partial<GlitchUserSettings>) => void;
     joystickEnabledRef: MutableRefObject<boolean>;
     joystickMappingsRef: MutableRefObject<JoystickMappings>;
     midiEnabledRef: MutableRefObject<boolean>;
@@ -137,8 +141,7 @@ export function useStorageSettings(params: {
     videoFollowTimeRef: MutableRefObject<boolean>;
 }): void {
     const {
-        setStoredGlitchEnabled,
-        setStoredGlitchSize,
+        onGlitchSettings,
         joystickEnabledRef,
         joystickMappingsRef,
         midiEnabledRef,
@@ -158,6 +161,9 @@ export function useStorageSettings(params: {
             .get([
                 SETTINGS_APPLY_GLITCH_LAYER,
                 SETTINGS_GLITCH_LAYER_SIZE,
+                SETTINGS_GLITCH_POOL,
+                SETTINGS_GLITCH_INTENSITY,
+                SETTINGS_GLITCH_IN_TRANSITIONS,
                 SETTINGS_JOYSTICK_ENABLED,
                 SETTINGS_JOYSTICK_MAPPINGS,
                 SETTINGS_MIDI_ENABLED,
@@ -170,12 +176,13 @@ export function useStorageSettings(params: {
                 SETTINGS_VIDEO_FOLLOW_TIME,
             ])
             .then((result) => {
-                if (result[SETTINGS_APPLY_GLITCH_LAYER] !== undefined) {
-                    setStoredGlitchEnabled(Boolean(result[SETTINGS_APPLY_GLITCH_LAYER]));
-                }
-                if (result[SETTINGS_GLITCH_LAYER_SIZE]) {
-                    setStoredGlitchSize(result[SETTINGS_GLITCH_LAYER_SIZE] as GlitchLayerSize);
-                }
+                const glitch: Partial<GlitchUserSettings> = {};
+                if (result[SETTINGS_APPLY_GLITCH_LAYER] !== undefined) glitch.auto = Boolean(result[SETTINGS_APPLY_GLITCH_LAYER]);
+                if (result[SETTINGS_GLITCH_LAYER_SIZE]) glitch.size = result[SETTINGS_GLITCH_LAYER_SIZE] as GlitchLayerSize;
+                if (result[SETTINGS_GLITCH_POOL] !== undefined) glitch.pool = result[SETTINGS_GLITCH_POOL];
+                if (typeof result[SETTINGS_GLITCH_INTENSITY] === "number") glitch.intensity = result[SETTINGS_GLITCH_INTENSITY];
+                if (result[SETTINGS_GLITCH_IN_TRANSITIONS] !== undefined) glitch.inTransitions = Boolean(result[SETTINGS_GLITCH_IN_TRANSITIONS]);
+                onGlitchSettings(glitch);
                 joystickEnabledRef.current = result[SETTINGS_JOYSTICK_ENABLED] ?? false;
                 joystickMappingsRef.current = result[SETTINGS_JOYSTICK_MAPPINGS] ?? [];
                 midiEnabledRef.current = result[SETTINGS_MIDI_ENABLED] ?? false;
@@ -191,12 +198,23 @@ export function useStorageSettings(params: {
             });
 
         const handleStorageChange = (changes: Record<string, any>) => {
+            const glitch: Partial<GlitchUserSettings> = {};
             if (changes[SETTINGS_APPLY_GLITCH_LAYER] !== undefined) {
-                setStoredGlitchEnabled(Boolean(changes[SETTINGS_APPLY_GLITCH_LAYER].newValue));
+                glitch.auto = changes[SETTINGS_APPLY_GLITCH_LAYER].newValue ?? true;
             }
             if (changes[SETTINGS_GLITCH_LAYER_SIZE] !== undefined) {
-                setStoredGlitchSize((changes[SETTINGS_GLITCH_LAYER_SIZE].newValue ?? "xl") as GlitchLayerSize);
+                glitch.size = (changes[SETTINGS_GLITCH_LAYER_SIZE].newValue ?? "random") as GlitchLayerSize;
             }
+            if (changes[SETTINGS_GLITCH_POOL] !== undefined) {
+                glitch.pool = changes[SETTINGS_GLITCH_POOL].newValue ?? null;
+            }
+            if (changes[SETTINGS_GLITCH_INTENSITY] !== undefined && typeof changes[SETTINGS_GLITCH_INTENSITY].newValue === "number") {
+                glitch.intensity = changes[SETTINGS_GLITCH_INTENSITY].newValue;
+            }
+            if (changes[SETTINGS_GLITCH_IN_TRANSITIONS] !== undefined) {
+                glitch.inTransitions = Boolean(changes[SETTINGS_GLITCH_IN_TRANSITIONS].newValue);
+            }
+            if (Object.keys(glitch).length > 0) onGlitchSettings(glitch);
             if (changes[SETTINGS_JOYSTICK_ENABLED] !== undefined) {
                 joystickEnabledRef.current = changes[SETTINGS_JOYSTICK_ENABLED].newValue ?? false;
             }
@@ -252,8 +270,10 @@ export function useJoystickSubscription(params: {
     joystickStateRef: MutableRefObject<Uint8Array>;
     getMainUniforms: () => TUniform | undefined;
     resetTime: (u: TUniform) => void;
+    glitch?: GlitchController;
 }): void {
     const {
+        glitch,
         threeProps,
         joystickEnabledRef,
         joystickMappingsRef,
@@ -284,6 +304,7 @@ export function useJoystickSubscription(params: {
                 tuniform: threeProps?.tuniform,
                 getMainUniforms,
                 resetTime,
+                glitch,
             });
         };
 
@@ -331,8 +352,10 @@ export function useMidiSubscription(params: {
     eqGainsRef: MutableRefObject<number[]>;
     getMainUniforms: () => TUniform | undefined;
     resetTime: (u: TUniform) => void;
+    glitch?: GlitchController;
 }): void {
     const {
+        glitch,
         threeProps,
         shaderName,
         midiEnabledRef,
@@ -369,6 +392,7 @@ export function useMidiSubscription(params: {
                     tuniform: threeProps?.tuniform,
                     getMainUniforms,
                     resetTime,
+                    glitch,
                 });
             };
 

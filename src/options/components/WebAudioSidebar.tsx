@@ -3,7 +3,7 @@ import browser from "webextension-polyfill";
 import React, { useEffect, useRef, useState } from 'react';
 import { useChromeStorageLocal } from '@eamonwoortman/use-chrome-storage';
 import type { ShaderCatalog } from "@src/helpers/types";
-import { removeFromStorage } from '@src/storage/storage';
+import { resetSettings as resetStoredSettings } from '@src/storage/storage';
 import {
     SETTINGS_RANDOMIZE_SHADERS, SETTINGS_RANDOMIZE_TIME, SETTINGS_RANDOMIZE_VARIATION,
     SETTINGS_RANDOMIZE_BEAT, SETTINGS_RANDOMIZE_BEAT_INTERVAL, SETTINGS_SPEEDDIVIDER,
@@ -13,7 +13,7 @@ import {
     SETTINGS_SHADER_FADE, SETTINGS_RENDER_SCALE, SETTINGS_USE_IAMPLIFIED_TIME,
     SETTINGS_ENABLE_IAMPLIFIED_TIME, SETTINGS_WAIT_FOR_AUDIO, SETTINGS_DISPLAY_CAPTURE,
     SETTINGS_DOWNLOAD_SHADERTOY_ASSETS, SETTINGS_DOWNLOAD_SHADERTOY_ASSETS_CONFIRMED,
-    SETTINGS_SOUND_BUFFER,
+    SETTINGS_SOUND_BUFFER, SETTINGS_APPLY_GLITCH_LAYER,
     SETTINGS_AI_PROVIDER, SETTINGS_GEMINI_API_KEY, SETTINGS_GEMINI_MODEL,
     SETTINGS_OPENROUTER_API_KEY, SETTINGS_OPENROUTER_MODEL, SETTINGS_OLLAMA_BASE_URL,
     SETTINGS_OLLAMA_MODEL, SETTINGS_DEBUG_LOGGING, SETTINGS_EQ_GAINS,
@@ -211,6 +211,7 @@ export default function WebAudioSidebar({ onAboutClick, onOpenDebugLogs, collaps
     const [showTabTitle, setShowTabTitle] = useChromeStorageLocal(SETTINGS_SHOW_TAB_TITLE, false);
     const [showFps, setShowFps] = useChromeStorageLocal(SETTINGS_SHOW_FPS, false);
     const [shaderFade, setShaderFade] = useChromeStorageLocal(SETTINGS_SHADER_FADE, true);
+    const [glitchAuto, setGlitchAuto] = useChromeStorageLocal(SETTINGS_APPLY_GLITCH_LAYER, true);
     const [renderScale, setRenderScale] = useChromeStorageLocal(SETTINGS_RENDER_SCALE, 0.5);
     const [enableIAmplifiedTime, setEnableIAmplifiedTime] = useChromeStorageLocal(SETTINGS_ENABLE_IAMPLIFIED_TIME, true);
     const [useIAmplifiedTime, setUseIAmplifiedTime] = useChromeStorageLocal(SETTINGS_USE_IAMPLIFIED_TIME, false);
@@ -312,7 +313,7 @@ export default function WebAudioSidebar({ onAboutClick, onOpenDebugLogs, collaps
         if (!videoStream) return;
         videoStream.getTracks()[0]?.stop();
     };
-    const resetSettings = async () => { await removeFromStorage('settings.'); };
+    const resetSettings = async () => { await resetStoredSettings(); };
 
     const handleDownloadAssetsToggle = (value: boolean) => {
         if (value && !downloadShadertoyAssetsConfirmed && onOpenAssetConfirmModal) {
@@ -692,6 +693,7 @@ export default function WebAudioSidebar({ onAboutClick, onOpenDebugLogs, collaps
                     <RackSwitch label="Show tab title" value={showTabTitle} onChange={v => setShowTabTitle(v)} />
                     <RackSwitch label="Show FPS counter" value={showFps} onChange={v => setShowFps(v)} />
                     <RackSwitch label="Fade transitions" value={shaderFade} onChange={v => setShaderFade(v)} />
+                    <RackSwitch label="Random glitch effects" value={glitchAuto} onChange={v => setGlitchAuto(v)} />
                 </div>
                 <div className="pt-1 space-y-1">
                     <span className="text-[9px] text-green-700 uppercase tracking-widest">Render Resolution</span>
