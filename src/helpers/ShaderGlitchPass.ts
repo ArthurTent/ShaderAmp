@@ -1,6 +1,7 @@
 import {
     WebGLRenderTarget,
     ShaderMaterial,
+    MeshBasicMaterial,
     LinearFilter,
     RGBAFormat,
     HalfFloatType,
@@ -12,39 +13,51 @@ import {
     OrthographicCamera,
     PlaneGeometry,
     Mesh,
+    DoubleSide,
 } from 'three';
 
 import {
     GLITCH_MODES,
-    MODE_POOLS,
     isValidGlitchModeId,
     normalizeGlitchPool,
     type GlitchLayerSize,
 } from './glitchModes';
+import { ShaderTransitionPass } from './ShaderTransitionPass';
 
 export * from './glitchModes';
 
-const GLITCH_VERTEX_SHADER =`
+/**
+ * Temporary default glitch reactivity percentage (0 = off, 100 = maximum FFT reactivity).
+ * Override via the `glitchPercentage` prop on AnalyzerMesh or `setGlitchPercentage(pct)` once UI is wired up.
+ */
+export const DEFAULT_GLITCH_PERCENTAGE = 65;
+
+export interface GlitchAudioMetrics {
+    bass: number;
+    mid: number;
+    high: number;
+}
+
+const GLITCH_VERTEX_SHADER = `
 varying vec2 vUv;
 void main() {
     vUv = uv;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-}
-`;
+}`;
 
-const ADAPTIVE_48MODE_FRAGMENT_SHADER =`
+const ADAPTIVE_48MODE_FRAGMENT_SHADER = `
 uniform sampler2D tDiffuse;
 uniform sampler2D tPrevFrame;
 uniform sampler2D iAudioData;
 uniform float iTime;
 uniform float iAmplifiedTime;
 uniform vec3 iResolution;
-uniform int uSizeLevel; // 0 = small, 1 = medium/category, 2 = large, 3 = xl, 4 = dathor
+uniform int uSizeLevel;
 uniform int uPrimaryMode;
 uniform int uSecondaryMode;
 uniform float uPrimaryMix;
 uniform float uSecondaryMix;
-uniform float uGlitchActive; // 0.0 = untouched base shader, 1.0 = full glitch burst
+uniform float uGlitchActive;
 uniform float uBeatPulse;
 uniform float uBeatStep;
 uniform float uStrobeFlash;
@@ -58,9 +71,6 @@ varying vec2 vUv;
 #define PI 3.14159265359
 #define TAU 6.28318530718
 
-// ------------------------------------------------------------------
-// HASHES & NOISE
-// ------------------------------------------------------------------
 float hash11(float p) {
     p = fract(p * 0.1031);
     p *= p + 33.33;
@@ -103,9 +113,6 @@ float fbm2D(vec2 p) {
     return v;
 }
 
-// ------------------------------------------------------------------
-// DIRECT FFT SPECTRUM SAMPLERS (512-BIN iAudioData TEXTURE, ROW 0 = v 0.25)
-// ------------------------------------------------------------------
 float sampleFFTBin(float normFreq) {
     float logFreq = pow(clamp(normFreq, 0.0, 1.0), 1.65);
     return texture2D(iAudioData, vec2(logFreq, 0.25)).r;
@@ -159,9 +166,6 @@ vec3 thermalPalette(float t) {
     return mix(c3, c4, (t - 0.75) * 4.0);
 }
 
-// ------------------------------------------------------------------
-// SCENE-COLOR & DARKNESS CONTRAST ANALYZER
-// ------------------------------------------------------------------
 vec3 getSceneAdaptiveColor(vec3 sceneSample, float phase, out float darknessBoost) {
     float luma = getLuma(sceneSample);
     darknessBoost = mix(1.55, 0.75, smoothstep(0.08, 0.75, luma));
@@ -204,9 +208,6 @@ float hexDist(vec2 p) {
     return max(dot(p, normalize(vec2(1.0, 1.7320508))), p.x);
 }
 
-// ------------------------------------------------------------------
-// BEAT-SYNCED MODERN CAMERA RIG
-// ------------------------------------------------------------------
 vec2 applyModernCameraRig(
     vec2 uv,
     float aspect,
@@ -242,9 +243,6 @@ vec2 applyModernCameraRig(
     return abs(mod(camUv + 1.0, 2.0) - 1.0);
 }
 
-// ------------------------------------------------------------------
-// FFT SPECTRAL SLICE GLITCHES (ACTIVE DURING GLITCH BURSTS)
-// ------------------------------------------------------------------
 vec2 applyFFTSpectralSliceGlitch(
     vec2 uv,
     float glitchScale,
@@ -279,9 +277,6 @@ vec2 applyFFTSpectralSliceGlitch(
     return uv;
 }
 
-// ------------------------------------------------------------------
-// 48-MODE MODERN ENGINE (0..47)
-// ------------------------------------------------------------------
 vec2 evaluateMode48(
     int mode,
     vec2 uv,
@@ -328,35 +323,28 @@ vec2 evaluateMode48(
     float zoneMask = smoothstep(0.24, 0.76, fbm2D(p * 2.1 + vec2(ampT * 0.18, -t * 0.14) + seed));
     vec3 patCol = adaptiveCol * darknessBoost;
 
-    // 0: BEAT-STEPPED ROTATING SQUARE BLOCKS & TILE-SWAP GLITCH
     if (mode == 0) {
         float gridCols = floor(mix(5.0, 10.0, hash11(stepTick * 1.7 + seed)));
         float gridRows = max(3.0, floor(gridCols / max(aspect, 0.6)));
         vec2 gridDim = vec2(gridCols, gridRows);
         vec2 blockId = floor(uv * gridDim);
         vec2 blockLocal = fract(uv * gridDim) - 0.5;
-
         float blockHash = hash12(blockId + stepTick * 3.1 + seed);
         float blockBin = sampleFFTBin(hash12(blockId + seed));
         float thresh = mix(0.84, 0.48, beatPulse);
-
         if (blockHash > thresh) {
             float act = smoothstep(thresh, 1.0, blockHash) * max(beatPulse, 0.35);
             float spinDir = hash11(blockHash * 37.0) > 0.5 ? 1.0 : -1.0;
             float angle = clamp(spinDir * (0.18 + 0.42 * blockBin) * warpScale * act, -0.7854, 0.7854);
-
             vec2 pAsp = vec2(blockLocal.x * aspect, blockLocal.y);
             vec2 rot = rotate2D(pAsp, angle) * (1.0 - 0.10 * act);
             rot.x /= aspect;
             vec2 slide = (hash22(blockId + stepTick) - 0.5) * (maxTear * 0.85) * act;
             outUv = fract((blockId + rot + 0.5) / gridDim + slide);
-
             float edge = 0.5 - max(abs(blockLocal.x), abs(blockLocal.y));
             lineLayer += patCol * smoothstep(0.04, 0.002, edge) * act * 0.55 * strength;
         }
-    }
-    // 1: VERTICAL & HORIZONTAL TRANSIENT SLICE TEAR GLITCH
-    else if (mode == 1) {
+    } else if (mode == 1) {
         float snareSpike = sampleFFTTransient(0.28);
         float hatSpike = sampleFFTTransient(0.72);
         float colIdx = floor(uv.x * 26.0);
@@ -369,34 +357,25 @@ vec2 evaluateMode48(
         if (rowRnd > 0.70 && (hatSpike > 0.22 || beatPulse > 0.4)) {
             outUv.x = fract(uv.x + (rowRnd - 0.5) * maxTear * 1.15 * max(hatSpike, beatPulse * 0.6));
         }
-    }
-    // 2: BEAT-SNAP CAMERA ZOOM-ECHO & REGISTRATION BRACKETS
-    else if (mode == 2) {
+    } else if (mode == 2) {
         float echoZoom = 1.0 + fract(beatStep * 0.25) * 0.14 * beatPulse * warpScale;
         vec2 zoomUv = (uv - 0.5) / echoZoom + 0.5;
         outUv = mix(uv, zoomUv, 0.55 * beatPulse);
-
         vec2 box = abs(uv - 0.5);
         float frameBorder = smoothstep(0.004, 0.0008, abs(max(box.x, box.y) - (0.44 - beatPulse * 0.02)));
         float cornerMask = step(0.32, min(box.x, box.y));
         lineLayer += patCol * frameBorder * cornerMask * (0.4 + 0.5 * beatPulse) * strength;
-    }
-    // 3: SLIT-SCAN WAVE PHASE-SHIFT + INTERLACED FIELD COMB
-    else if (mode == 3) {
+    } else if (mode == 3) {
         float freq = 14.0 + 8.0 * mod(stepTick, 3.0);
         float wave = sin(uv.y * freq + ampT * 4.5 + beatStep);
         float rowParity = mod(floor(uv.y * iResolution.y * 0.25), 2.0) * 2.0 - 1.0;
         outUv.x = fract(uv.x + (wave * 0.014 + rowParity * 0.008 * max(beatPulse, 0.3)) * warpScale);
         crtMatrixAmt = max(crtMatrixAmt, 0.25 * strength);
-    }
-    // 4: BEAT STROBE ACCENT & ANAMORPHIC LENS STREAK
-    else if (mode == 4) {
+    } else if (mode == 4) {
         extraStrobe = max(extraStrobe, beatPulse * 0.45 * strength);
         float streak = exp(-abs(p.y - sin(t * 0.4) * 0.14) * 28.0) * smoothstep(0.95, 0.0, abs(p.x));
         lineLayer += patCol * streak * (0.28 + 0.45 * beatPulse) * strength;
-    }
-    // 5: WHIP-PAN SCREEN-X & SCREEN-Y INERTIA WRAP + DIRECTIONAL BLUR
-    else if (mode == 5) {
+    } else if (mode == 5) {
         float whipPhase = pow(beatPulse, 1.8);
         float axisChoice = hash11(stepTick * 2.3 + seed);
         vec2 dir = axisChoice > 0.45
@@ -405,31 +384,24 @@ vec2 evaluateMode48(
         float panTravel = (beatStep * 0.35 + whipPhase * 0.42) * warpScale;
         outUv = fract(uv + dir * panTravel);
         whipBlurVec += dir * whipPhase * 0.024 * warpScale * strength;
-    }
-    // 6: ROLLING & TUMBLING ROTATED TILE CAROUSEL
-    else if (mode == 6) {
+    } else if (mode == 6) {
         float cols = floor(mix(3.0, 6.0, hash11(stepTick * 0.9 + seed)));
         float rows = max(2.0, floor(cols / max(aspect, 0.7)));
         vec2 grid = vec2(cols, rows);
         vec2 cellId = floor(uv * grid);
-
         float rowDir = mod(cellId.y, 2.0) == 0.0 ? 1.0 : -1.0;
         float rollSlide = rowDir * (ampT * 0.35 + beatPulse * 0.25) * warpScale;
         vec2 shiftedUv = fract(vec2(uv.x + rollSlide / cols, uv.y));
         vec2 newId = floor(shiftedUv * grid);
         vec2 newLocal = fract(shiftedUv * grid) - 0.5;
-
         float cellRnd = hash12(newId + stepTick + seed);
         float rotAngle = (cellRnd - 0.5) * 0.65 * beatPulse * warpScale;
         vec2 rotLocal = rotate2D(vec2(newLocal.x * aspect, newLocal.y), rotAngle);
         rotLocal.x /= aspect;
-
         outUv = fract((newId + rotLocal + 0.5) / grid);
         float border = smoothstep(0.03, 0.002, 0.5 - max(abs(newLocal.x), abs(newLocal.y)));
         lineLayer += patCol * border * (0.25 + 0.45 * beatPulse) * strength;
-    }
-    // 7: BLOCK CORRUPT & STAIRCASE SLICE SHEAR
-    else if (mode == 7) {
+    } else if (mode == 7) {
         vec2 macroGrid = vec2(12.0, 7.0);
         vec2 mId = floor(uv * macroGrid);
         float corruptHash = hash12(mId + floor(t * 14.0) + seed);
@@ -443,41 +415,30 @@ vec2 evaluateMode48(
         float shearAmt = sin(stairX * TAU + stepTick) * maxTear * 0.55 * max(beatPulse, 0.3);
         float shearAmtY = cos(stairY * TAU - stepTick) * maxTear * 0.35 * beatPulse;
         outUv = fract(outUv + vec2(shearAmt, shearAmtY));
-    }
-    // 8: RGBA CHROMA SPLIT & CHROMATIC ABERRATION SURGE
-    else if (mode == 8) {
+    } else if (mode == 8) {
         chromaBoost = max(chromaBoost, (1.8 + 2.4 * beatPulse) * strength);
         float splitBand = smoothstep(0.65, 0.98, sin(uv.y * 18.0 + ampT * 5.0));
         outUv.x = fract(outUv.x + splitBand * 0.012 * beatPulse * warpScale);
-    }
-    // 9: COLOR BITCRUSH & POSTERIZE QUANTIZER
-    else if (mode == 9) {
+    } else if (mode == 9) {
         bitCrushAmt = max(bitCrushAmt, (0.45 + 0.55 * max(beatPulse, mids)) * strength);
         float pxScale = mix(220.0, 96.0, beatPulse * strength);
         vec2 snapped = floor(uv * vec2(pxScale * aspect, pxScale)) / vec2(pxScale * aspect, pxScale);
         outUv = mix(uv, snapped, 0.35 * beatPulse * strength);
-    }
-    // 10: NEGATIVE STROBE & SOLARIZE INVERSION PULSE
-    else if (mode == 10) {
+    } else if (mode == 10) {
         negativePulse = max(negativePulse, pow(beatPulse, 1.4) * 0.88 * strength);
         float flashWave = smoothstep(0.75, 1.0, sin(uv.y * 6.0 - ampT * 8.0)) * beatPulse;
         negativePulse = max(negativePulse, flashWave * 0.65 * strength);
-    }
-    // 11: RADIAL IRIS / SHUTTER APERTURE & NOTCH VORTEX TWIST
-    else if (mode == 11) {
+    } else if (mode == 11) {
         float r = length(p);
         float twistAngle = exp(-r * 3.2) * sin(ampT * 1.8 + stepTick) * 0.55 * max(beatPulse, 0.25) * warpScale;
         vec2 twisted = rotate2D(p, twistAngle);
         twisted.x /= aspect;
         outUv = clamp(twisted + 0.5, 0.001, 0.999);
-
         radialIrisAmt = max(radialIrisAmt, (0.45 + 0.55 * (1.0 - beatPulse)) * strength);
         float irisRadius = mix(0.28, 0.58, beatPulse);
         float ring = smoothstep(0.012, 0.0015, abs(r - irisRadius));
         lineLayer += patCol * ring * (0.45 + 0.45 * beatPulse) * strength;
-    }
-    // 12: VHS TRACKING TEAR & HEAD-SWITCH JITTER
-    else if (mode == 12) {
+    } else if (mode == 12) {
         float bandPos = fract(0.15 + ampT * 0.22 + hash11(stepTick) * 0.3);
         float bandDist = abs(uv.y - bandPos);
         float trackingBand = smoothstep(0.08, 0.0, bandDist);
@@ -488,55 +449,42 @@ vec2 evaluateMode48(
         }
         lineLayer += vec3(0.85, 0.92, 1.0) * trackingBand * abs(staticNoise) * 0.65 * strength;
         chromaBoost = max(chromaBoost, trackingBand * 2.0 * strength);
-    }
-    // 13: NOTCH MIRROR-FOLD & SLIT-TILE KALEIDO MATRIX
-    else if (mode == 13) {
+    } else if (mode == 13) {
         float tiles = 2.0 + mod(stepTick, 2.0);
         vec2 mUv = abs(fract(uv * tiles) - 0.5) * 2.0;
         outUv = mix(uv, mUv, clamp((0.35 + 0.50 * beatPulse) * strength, 0.0, 0.85));
         vec2 seam = abs(fract(uv * tiles) - 0.5);
         float seamLine = smoothstep(0.008, 0.001, min(seam.x, seam.y));
         lineLayer += patCol * seamLine * (0.35 + 0.45 * beatPulse) * strength;
-    }
-    // 14: CONTRAST-ADAPTIVE HONEYCOMB HEXAGONAL PATTERN
-    else if (mode == 14) {
+    } else if (mode == 14) {
         float density = 6.5 + 3.0 * sin(t * 0.35 + seed);
         float rot = ampT * 0.15 + sin(t * 0.25) * 0.2;
         vec2 hexP = rotate2D(p, rot) * density + vec2(ampT * 0.2, cos(t * 0.3) * 0.3);
         vec4 hex = getHexGrid(hexP);
         vec2 gv = hex.xy;
         vec2 id = hex.zw;
-
         float rnd = hash12(id + seed);
         float cellBin = sampleFFTBin(rnd);
         outUv = clamp(uv + gv * (0.010 + 0.016 * cellBin) * warpScale * zoneMask, 0.001, 0.999);
-
         float d = hexDist(gv);
         float border = smoothstep(0.455, 0.498, d);
         float innerGlow = smoothstep(0.35, 0.50, d) * 0.22 * cellBin;
         lineLayer += patCol * (border * (0.38 + 0.45 * cellBin) + innerGlow) * zoneMask * strength;
-    }
-    // 15: BEAT-SYNCED DIAGONAL VECTOR SCANLINES & CROSS-HATCH LASER GRID
-    else if (mode == 15) {
+    } else if (mode == 15) {
         float angle = (mod(stepTick, 4.0) - 1.5) * 0.38 + sin(t * 0.3) * 0.15;
         vec2 rotP = rotate2D(p, angle);
         float density = 10.0 + 4.0 * mod(stepTick, 3.0);
         float scroll = ampT * 1.4 + beatStep * 0.35;
-
         float lineA = crispLine(rotP.x * density + scroll, 0.035 + 0.025 * beatPulse);
         float lineB = crispLine(rotP.y * (density * 0.5) - scroll * 0.7, 0.025);
         float gridLines = max(lineA, lineB * 0.65);
-
         outUv = clamp(uv + vec2(lineA * 0.008 * beatPulse * warpScale, 0.0), 0.001, 0.999);
         lineLayer += patCol * gridLines * (0.34 + 0.45 * beatPulse + 0.25 * highs) * strength;
-    }
-    // 16: MORPHING QUADTREE SQUARE SUBDIVISION PATTERN
-    else if (mode == 16) {
+    } else if (mode == 16) {
         vec2 drift = vec2(ampT * 0.14, sin(t * 0.32 + seed) * 0.16);
         vec2 cellUv = fract(uv + drift);
         vec2 cellId = floor(uv + drift);
         float scale = 1.0;
-
         for (int level = 0; level < 3; level++) {
             vec2 id = floor(cellUv * 2.0);
             float n = hash12(id + cellId * 7.0 + seed + float(level) * 19.0);
@@ -552,16 +500,12 @@ vec2 evaluateMode48(
         float cellAudio = sampleFFTBin(hash12(cellId + seed));
         vec2 cellPulse = (cellUv - 0.5) * cellAudio * (0.012 + 0.016 * beatPulse) * warpScale * zoneMask;
         outUv = clamp(uv + cellPulse, 0.001, 0.999);
-
         float edge = min(min(cellUv.x, 1.0 - cellUv.x), min(cellUv.y, 1.0 - cellUv.y));
         float line = smoothstep(0.022 * scale * 0.35, 0.001, edge);
         lineLayer += patCol * line * (0.28 + 0.52 * cellAudio) * zoneMask * strength;
-    }
-    // 17: LIVE FFT OSCILLOSCOPE / MULTI-STRAND VECTOR WAVEFORM LINES
-    else if (mode == 17) {
+    } else if (mode == 17) {
         float binAtX = sampleFFTBin(uv.x);
         float transientAtX = sampleFFTTransient(uv.x);
-
         vec3 waveAccum = vec3(0.0);
         for (int i = 0; i < 4; i++) {
             float fi = float(i);
@@ -573,53 +517,41 @@ vec2 evaluateMode48(
         }
         outUv.x = fract(uv.x + transientAtX * 0.025 * warpScale);
         lineLayer += waveAccum * (0.38 + 0.45 * mids) * strength;
-    }
-    // 18: OVERHEAD STAGE TRUSS SWEEPING CONE LIGHTS
-    else if (mode == 18) {
+    } else if (mode == 18) {
         vec3 beamAccum = vec3(0.0);
         float fft0 = sampleFFTBin(0.05);
         float fft1 = sampleFFTBin(0.26);
         float fft2 = sampleFFTBin(0.52);
         float fft3 = sampleFFTBin(0.76);
-
         for (int b = 0; b < 4; b++) {
             float fb = float(b);
             float audioDrive = (b == 0) ? fft0 : ((b == 1) ? fft1 : ((b == 2) ? fft2 : fft3));
             vec2 apex = vec2((fb - 1.5) * 0.42 * aspect, 0.52);
             float sweepAngle = sin(ampT * (0.75 + fb * 0.15) + fb * 1.3 + seed) * 0.65 - PI * 0.5;
             vec2 dir = vec2(cos(sweepAngle), sin(sweepAngle));
-
             vec2 rel = p - apex;
             float along = max(dot(rel, dir), 0.0);
             float perp = abs(rel.x * (-dir.y) + rel.y * dir.x);
             float coneHalfWidth = 0.012 + along * (0.09 + 0.06 * audioDrive);
-
             float cone = smoothstep(coneHalfWidth, coneHalfWidth * 0.15, perp) * exp(-along * 1.15);
             float edgeLine = smoothstep(0.008, 0.001, abs(perp - coneHalfWidth * 0.92)) * exp(-along * 1.2) * 0.6;
             beamAccum += patCol * (cone * 0.55 + edgeLine) * (0.3 + 0.85 * audioDrive);
         }
         lineLayer += beamAccum * (0.35 + 0.35 * highs) * strength;
-    }
-    // 19: ECHO TRAILS & VELOCITY GHOST PERSISTENCE
-    else if (mode == 19) {
+    } else if (mode == 19) {
         datamoshAmt = max(datamoshAmt, (0.55 + 0.42 * beatPulse) * strength);
         vec2 ghostShift = vec2(cos(ampT * 1.3), sin(ampT * 1.1)) * 0.008 * beatPulse * warpScale;
         outUv = clamp(uv + ghostShift, 0.001, 0.999);
-    }
-    // 20: NOTCH OPTICAL-FLOW MOVING CONTOUR LINES & EDGE TRACE
-    else if (mode == 20) {
+    } else if (mode == 20) {
         vec2 grad = getLumaGradient(uv);
         vec2 swirl = vec2(-grad.y, grad.x);
         float fftLocal = sampleFFTBin(uv.x);
         outUv = clamp(uv + swirl * (0.035 + 0.05 * fftLocal) * warpScale * zoneMask, 0.001, 0.999);
-
         float edgeMag = length(grad);
         float contour = crispLine(edgeMag * 18.0 - ampT * 1.6, 0.08);
         float rim = smoothstep(0.05, 0.26, edgeMag);
         lineLayer += patCol * (rim * 0.35 + contour * rim * 0.55) * (0.4 + 0.6 * fftLocal) * zoneMask * strength;
-    }
-    // 21: FAST-SCROLLING PERSPECTIVE HORIZON WIRE-GRID
-    else if (mode == 21) {
+    } else if (mode == 21) {
         float roll = sin(t * 0.35 + seed) * 0.12;
         vec2 rp = rotate2D(p, roll);
         float dy = rp.y;
@@ -627,61 +559,46 @@ vec2 evaluateMode48(
         float z = 0.28 / max(abs(dy), 0.05);
         float gx = rp.x * z + sin(ampT * 0.4) * 1.4;
         float gz = z + ampT * 2.6 + beatStep * 0.2;
-
         float wire = max(crispLine(gx, 0.045), crispLine(gz, 0.045)) * exp(-z * 0.22) * mask;
         lineLayer += patCol * wire * (0.35 + 0.45 * mids + 0.3 * beatPulse) * strength;
-    }
-    // 22: KALEIDOSCOPIC ROTATING VECTOR LINE-WEB & POLAR STAR PATTERN
-    else if (mode == 22) {
+    } else if (mode == 22) {
         float segments = 6.0 + 2.0 * mod(stepTick, 4.0);
         float r = length(p);
         float a = atan(p.y, p.x) + ampT * 0.28 + stepTick * 0.2;
         float sector = TAU / segments;
         float foldedA = abs(mod(a, sector) - sector * 0.5);
-
         float fftRing = sampleFFTBin(clamp(r * 0.85, 0.0, 1.0));
         vec2 kaleidoUv = vec2(cos(foldedA), sin(foldedA)) * r;
         kaleidoUv.x /= aspect;
         outUv = mix(uv, fract(kaleidoUv + 0.5), clamp((0.08 + 0.12 * fftRing) * warpScale * zoneMask * centerClear, 0.0, 0.28));
-
         float starPattern = sin(foldedA * segments * 2.0 + r * 14.0 - ampT * 2.4);
         float starLines = crispLine(starPattern * 1.5, 0.06);
         lineLayer += patCol * starLines * zoneMask * centerClear * (0.35 + 0.55 * fftRing) * strength;
-    }
-    // 23: CONCERT BACKGROUND LIGHT-ORGAN / FLASHING SPECTRUM COLUMNS
-    else if (mode == 23) {
+    } else if (mode == 23) {
         float numCols = 28.0;
         float colIdx = floor(uv.x * numCols);
         float colLocalX = fract(uv.x * numCols) - 0.5;
         float normCol = (colIdx + 0.5) / numCols;
-
         float symFreq = abs(normCol * 2.0 - 1.0);
         float binEnergy = sampleFFTBin(symFreq * 0.92);
         float binSpike = sampleFFTTransient(symFreq * 0.92);
-
         float numRows = 20.0;
         float rowIdx = floor(uv.y * numRows);
         float rowLocalY = fract(uv.y * numRows) - 0.5;
         float normRow = (rowIdx + 0.5) / numRows;
-
         float barHeight = clamp(binEnergy * 1.15 + binSpike * 0.25, 0.04, 0.98);
         float litMask = smoothstep(barHeight + 0.04, barHeight - 0.04, normRow);
         float peakCap = smoothstep(0.04, 0.0, abs(normRow - min(0.96, barHeight + 0.05))) * (0.45 + 0.55 * binSpike);
-
         float cellBox = smoothstep(0.45, 0.22, abs(colLocalX)) * smoothstep(0.42, 0.18, abs(rowLocalY));
         vec3 organCol = mix(patCol, vec3(1.0, 0.94, 0.88), binSpike * 0.45);
         float backdropMask = smoothstep(0.08, 0.55, length(p * vec2(0.65, 1.0)));
-
         lineLayer += organCol * cellBox * (litMask * 0.50 + peakCap) * backdropMask * (0.65 + 0.45 * binSpike) * 0.42 * strength;
-    }
-    // 24: LOCALIZED VORONOI CRYSTAL GLASS SHARDS
-    else if (mode == 24) {
+    } else if (mode == 24) {
         vec2 warpedP = p * (3.2 + sin(t * 0.3 + seed)) + vec2(fbm2D(p * 2.0 + t * 0.2) * 0.85);
         vec2 n = floor(warpedP);
         vec2 f = fract(warpedP);
         float d1 = 8.0, d2 = 8.0;
         vec2 bestId = n;
-
         for (int j = -1; j <= 1; j++) {
             for (int i = -1; i <= 1; i++) {
                 vec2 g = vec2(float(i), float(j));
@@ -697,25 +614,19 @@ vec2 evaluateMode48(
         float crystalEdge = smoothstep(0.05, 0.0, edgeDist) * 0.45 + exp(-edgeDist * 11.0) * 0.28;
         outUv = clamp(uv + (hash22(bestId) - 0.5) * (0.022 * shardEnergy) * warpScale * zoneMask, 0.001, 0.999);
         lineLayer += patCol * crystalEdge * zoneMask * (0.3 + 0.6 * shardEnergy) * strength;
-    }
-    // 25: ISOMETRIC 60-DEGREE RHOMBUS / CUBE LATTICE TESSELLATION
-    else if (mode == 25) {
+    } else if (mode == 25) {
         float rot = sin(t * 0.28 + seed) * 0.25 + ampT * 0.10;
         vec2 rp = rotate2D(p, rot) * (5.5 + 1.5 * cos(t * 0.4));
         vec2 iso = vec2(rp.x - rp.y * 0.57735, rp.y * 1.1547);
         vec2 id = floor(iso);
         vec2 f = fract(iso);
-
         float cellBin = sampleFFTBin(hash12(id + seed));
         outUv = clamp(uv + (f - 0.5) * (0.012 + 0.016 * cellBin) * warpScale * zoneMask, 0.001, 0.999);
-
         float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
         float diag = abs(f.x - f.y);
         float wire = smoothstep(0.038, 0.004, min(edge, diag));
         lineLayer += patCol * wire * (0.30 + 0.45 * cellBin) * zoneMask * strength;
-    }
-    // 26: REAL-TIME GPU PIXEL-SORT / LUMINANCE STREAK GLITCH
-    else if (mode == 26) {
+    } else if (mode == 26) {
         float luma = getLuma(texture2D(tDiffuse, uv).rgb);
         float thresh = 0.42 + 0.20 * sin(t * 1.7);
         if (luma > thresh) {
@@ -723,9 +634,7 @@ vec2 evaluateMode48(
             if (mod(stepTick, 2.0) < 0.5) outUv.y = fract(uv.y - pull);
             else outUv.x = fract(uv.x + pull);
         }
-    }
-    // 27: DATAMOSH P-FRAME MOTION-BLOCK ADVECTION + HARMONIC MOIRÉ
-    else if (mode == 27) {
+    } else if (mode == 27) {
         vec2 blockId = floor(uv * vec2(16.0, 9.0));
         float blockTransient = sampleFFTTransient(hash12(blockId + seed));
         if (blockTransient > 0.24) {
@@ -733,15 +642,12 @@ vec2 evaluateMode48(
             outUv = fract(uv + clamp(mVec, vec2(-maxTear), vec2(maxTear)));
         }
         datamoshAmt = max(datamoshAmt, (0.32 + 0.38 * blockTransient) * strength);
-
         vec2 c1 = vec2(sin(ampT * 0.8 + seed), cos(ampT * 0.65)) * 0.35;
         vec2 c2 = vec2(cos(ampT * 0.72 - seed), sin(ampT * 0.9)) * 0.35;
         float moire = sin(length(p - c1) * 34.0 - ampT * 3.5) * sin(length(p - c2) * 34.0 + ampT * 3.0);
         float ringGlow = smoothstep(0.62, 0.98, abs(moire));
         lineLayer += patCol * ringGlow * (0.28 + 0.35 * mids) * zoneMask * strength;
-    }
-    // 28: LIQUID FROSTED GLASS REFRACTION RIPPLE
-    else if (mode == 28) {
+    } else if (mode == 28) {
         vec2 nCoord = p * 14.0 + vec2(ampT * 0.9, -ampT * 0.7) + seed;
         vec2 refractOff = vec2(
             noise2D(nCoord) - 0.5,
@@ -750,26 +656,18 @@ vec2 evaluateMode48(
         outUv = clamp(uv + refractOff, 0.001, 0.999);
         float caustic = pow(abs(sin(refractOff.x * 160.0 + refractOff.y * 140.0)), 4.0);
         lineLayer += patCol * caustic * 0.32 * (0.4 + 0.6 * highs) * strength;
-    }
-    // 29: RGB LED DOT-MATRIX WALL
-    else if (mode == 29) {
+    } else if (mode == 29) {
         ledWallAmt = max(ledWallAmt, (0.55 + 0.45 * beatPulse) * strength);
         float cells = mix(64.0, 38.0, beatPulse * strength);
         vec2 grid = vec2(cells * aspect, cells);
         outUv = (floor(uv * grid) + 0.5) / grid;
-    }
-    // 30: THERMAL / IRIDESCENT FALSE-COLOR LUT
-    else if (mode == 30) {
+    } else if (mode == 30) {
         thermalMix = max(thermalMix, (0.42 + 0.50 * max(beatPulse, mids)) * strength);
-    }
-    // 31: RADIAL ZOOM-BURST GOD-RAYS
-    else if (mode == 31) {
+    } else if (mode == 31) {
         zoomBlurAmt = max(zoomBlurAmt, (0.35 + 0.65 * beatPulse) * strength);
         float zoomPull = 1.0 + 0.045 * beatPulse * warpScale;
         outUv = clamp((uv - 0.5) / zoomPull + 0.5, 0.001, 0.999);
-    }
-    // 32: LOG-POLAR INFINITE WORMHOLE TUNNEL
-    else if (mode == 32) {
+    } else if (mode == 32) {
         float r = max(length(p), 0.04);
         float a = atan(p.y, p.x);
         vec2 tunnelUv = vec2(
@@ -779,15 +677,11 @@ vec2 evaluateMode48(
         outUv = mix(uv, tunnelUv, clamp((0.25 + 0.45 * beatPulse) * strength * centerClear, 0.0, 0.72));
         float ring = crispLine(0.35 / r + ampT * 0.38, 0.04);
         lineLayer += patCol * ring * centerClear * (0.3 + 0.5 * beatPulse) * strength;
-    }
-    // 33: SLIT-SCAN TIME-SLICE ECHO
-    else if (mode == 33) {
+    } else if (mode == 33) {
         timeSliceMix = max(timeSliceMix, (0.45 + 0.50 * max(beatPulse, mids)) * strength);
         float sliceWave = sin(uv.y * 22.0 + ampT * 3.0) * 0.01 * warpScale;
         outUv.x = fract(uv.x + sliceWave);
-    }
-    // 34: CYBER HUD TARGETING RETICLE & AUDIO ARCS
-    else if (mode == 34) {
+    } else if (mode == 34) {
         float r = length(p);
         float a = atan(p.y, p.x);
         float ring1 = smoothstep(0.005, 0.0008, abs(r - (0.24 + 0.04 * beatPulse)));
@@ -797,9 +691,7 @@ vec2 evaluateMode48(
         float crossY = smoothstep(0.003, 0.0005, abs(p.x)) * smoothstep(0.08, 0.02, abs(abs(p.y) - 0.16));
         float hud = max(max(ring1, ring2), max(ticks, max(crossX, crossY)));
         lineLayer += patCol * hud * (0.45 + 0.55 * beatPulse) * strength;
-    }
-    // 35: BEAT SHOCKWAVE RIPPLE RING
-    else if (mode == 35) {
+    } else if (mode == 35) {
         float waveRadius = fract(ampT * 0.65 + beatStep * 0.25) * 0.85;
         float distToRing = length(p) - waveRadius;
         float ringEnv = exp(-abs(distToRing) * 26.0) * (1.0 - waveRadius);
@@ -807,13 +699,9 @@ vec2 evaluateMode48(
         outUv = clamp(uv - pushDir * ringEnv * 0.045 * warpScale, 0.001, 0.999);
         lineLayer += patCol * ringEnv * (0.65 + 0.55 * beatPulse) * strength;
         chromaBoost = max(chromaBoost, (1.0 + ringEnv * 3.0) * strength);
-    }
-    // 36: ANAMORPHIC THRESHOLD NEON BLOOM
-    else if (mode == 36) {
+    } else if (mode == 36) {
         neonBloomAmt = max(neonBloomAmt, (0.45 + 0.55 * max(beatPulse, highs)) * strength);
-    }
-    // 37: 3D PERSPECTIVE PLANE TILT & FLIP MATRIX
-    else if (mode == 37) {
+    } else if (mode == 37) {
         float yaw = sin(ampT * 0.7 + stepTick * 0.6) * 0.45 * warpScale;
         float pitch = cos(ampT * 0.55 - stepTick * 0.4) * 0.35 * warpScale;
         float z = max(0.45, 1.0 + p.x * yaw + p.y * pitch);
@@ -822,126 +710,88 @@ vec2 evaluateMode48(
         outUv = abs(mod(persp + 0.5 + 1.0, 2.0) - 1.0);
         float border = smoothstep(0.012, 0.001, 0.5 - max(abs(persp.x), abs(persp.y)));
         lineLayer += patCol * border * (0.35 + 0.45 * beatPulse) * strength;
-    }
-
-    // ==================================================================
-    // TIER 5: MODES 38..47 (DATHOR / HOLLYWOOD / ACTION / UNREAL ENGINE)
-    // ==================================================================
-
-    // 38: FREEZE-FRAME IMPACT ZOOM (SNAPPY VIDEO FREEZE + PUNCH ZOOM)
-    else if (mode == 38) {
+    } else if (mode == 38) {
         float punch = 1.0 + pow(beatPulse, 0.7) * 0.42 * warpScale;
         vec2 focus = (hash22(vec2(stepTick, seed)) - 0.5) * 0.16;
         outUv = clamp((uv - 0.5 - focus) / punch + 0.5 + focus, 0.001, 0.999);
         freezeZoomAmt = max(freezeZoomAmt, (0.72 + 0.28 * beatPulse) * strength);
         zoomBlurAmt = max(zoomBlurAmt, 0.45 * beatPulse * strength);
-
         float impactRing = smoothstep(0.018, 0.002, abs(length(p - focus * vec2(aspect, 1.0)) - (0.18 + beatPulse * 0.32)));
         lineLayer += patCol * impactRing * beatPulse * 0.75 * strength;
-    }
-    // 39: HOLLYWOOD HOT-SKEW & DUTCH ROLL
-    else if (mode == 39) {
+    } else if (mode == 39) {
         float dirSign = mod(stepTick, 2.0) == 0.0 ? 1.0 : -1.0;
         float skewX = dirSign * (0.28 + 0.22 * beatPulse) * warpScale;
         float skewY = -dirSign * (0.12 + 0.14 * beatPulse) * warpScale;
         float dutchAngle = dirSign * (0.14 + 0.12 * beatPulse) * warpScale;
-
         vec2 sp = rotate2D(p, dutchAngle);
         sp = vec2(sp.x + sp.y * skewX, sp.y + sp.x * skewY) / (1.0 + 0.18 * beatPulse);
         sp.x /= aspect;
         outUv = abs(mod(sp + 0.5 + 1.0, 2.0) - 1.0);
-
         float slash = crispLine(sp.x * 4.0 + sp.y * 2.0 + ampT * 2.0, 0.022);
         lineLayer += patCol * slash * (0.30 + 0.45 * beatPulse) * strength;
         chromaBoost = max(chromaBoost, (1.6 + 1.8 * beatPulse) * strength);
-    }
-    // 40: BULLET-TIME SHOCKWAVE & ACTION SPEED-LINES
-    else if (mode == 40) {
+    } else if (mode == 40) {
         float r = length(p);
         float a = atan(p.y, p.x);
-        // Slow-motion core lens magnification + outer radial stretch
         float bulletWarp = mix(0.76, 1.18, smoothstep(0.12, 0.58, r));
         vec2 btP = p * mix(1.0, bulletWarp, (0.45 + 0.45 * beatPulse) * warpScale);
         btP.x /= aspect;
         outUv = clamp(btP + 0.5, 0.001, 0.999);
-
-        // High-speed radial action lines around the perimeter
         float rayHash = hash11(floor((a / TAU + 0.5) * 96.0) + stepTick * 3.0);
         float streakMask = smoothstep(0.26, 0.62, r) * step(0.62, rayHash);
         float rayLine = crispLine((a / TAU) * 96.0, 0.14) * streakMask;
         lineLayer += mix(patCol, vec3(1.0), 0.45) * rayLine * (0.45 + 0.55 * beatPulse) * strength;
         zoomBlurAmt = max(zoomBlurAmt, 0.50 * strength);
-    }
-    // 41: RGB PHOSPHOR CHROMATIC ECHO TRAILS
-    else if (mode == 41) {
+    } else if (mode == 41) {
         chromaTrailAmt = max(chromaTrailAmt, (0.65 + 0.35 * beatPulse) * strength);
         vec2 drift = vec2(cos(ampT * 1.5), sin(ampT * 1.2)) * 0.012 * warpScale;
         outUv = clamp(uv + drift, 0.001, 0.999);
-    }
-    // 42: SPIRAL VORTEX ZOOM-TRAIL SMEAR
-    else if (mode == 42) {
+    } else if (mode == 42) {
         vortexTrailAmt = max(vortexTrailAmt, (0.65 + 0.35 * beatPulse) * strength);
         float spin = 0.045 * (mod(stepTick, 2.0) == 0.0 ? 1.0 : -1.0) * warpScale;
         vec2 rotP = rotate2D(p, spin) * (1.0 - 0.025 * beatPulse);
         rotP.x /= aspect;
         outUv = clamp(rotP + 0.5, 0.001, 0.999);
-    }
-    // 43: CINEMA SCOPE LETTERBOX SLAM & VERTICAL ACTION PAN
-    else if (mode == 43) {
+    } else if (mode == 43) {
         letterboxAmt = max(letterboxAmt, (0.65 + 0.35 * beatPulse) * strength);
         float panY = sin(ampT * 2.2 + stepTick) * 0.08 * beatPulse * warpScale;
         float zoom = 1.0 + 0.12 * beatPulse * warpScale;
         outUv = clamp((uv - 0.5) / zoom + 0.5 + vec2(0.0, panY), 0.001, 0.999);
         float barEdge = smoothstep(0.006, 0.001, abs(abs(uv.y - 0.5) - 0.36));
         lineLayer += patCol * barEdge * 0.55 * strength;
-    }
-    // 44: ACTION WHIP-ZOOM & DIRECTIONAL STREAK
-    else if (mode == 44) {
+    } else if (mode == 44) {
         float phase = fract(beatStep * 0.5 + beatPulse * 0.5);
         float whipZoom = phase < 0.5 ? mix(1.0, 1.38, beatPulse) : mix(1.0, 0.84, beatPulse);
         vec2 zUv = (uv - 0.5) / mix(1.0, whipZoom, warpScale * 0.7) + 0.5;
         outUv = abs(mod(zUv + 1.0, 2.0) - 1.0);
         zoomBlurAmt = max(zoomBlurAmt, (0.45 + 0.55 * beatPulse) * strength);
         chromaBoost = max(chromaBoost, (1.8 + 2.2 * beatPulse) * strength);
-    }
-    // 45: UNREAL LUMEN VOLUMETRICS & 3D DEPTH SCAN-GRID
-    else if (mode == 45) {
-        // Sweeping volumetric light shafts + projected 3D world-space scan grid
+    } else if (mode == 45) {
         float beamAngle = -0.55 + sin(ampT * 0.6 + seed) * 0.25;
         vec2 bp = rotate2D(p, beamAngle);
         float shafts = pow(0.5 + 0.5 * sin(bp.x * 16.0 + ampT * 2.0), 3.0) * smoothstep(0.6, -0.4, bp.y);
         lineLayer += patCol * shafts * (0.38 + 0.45 * highs) * strength;
-
         float zDepth = 0.35 / max(abs(p.y + 0.35), 0.08);
         float gridX = crispLine(p.x * zDepth * 1.6 + ampT * 0.8, 0.04);
         float gridZ = crispLine(zDepth * 1.4 - ampT * 2.4, 0.04);
         float floorMask = smoothstep(-0.02, -0.22, p.y) * exp(-zDepth * 0.18);
         lineLayer += patCol * max(gridX, gridZ) * floorMask * (0.45 + 0.45 * beatPulse) * strength;
         neonBloomAmt = max(neonBloomAmt, 0.42 * strength);
-    }
-    // 46: HOLLYWOOD ANAMORPHIC LENS FLARE & HEX BOKEH
-    else if (mode == 46) {
+    } else if (mode == 46) {
         neonBloomAmt = max(neonBloomAmt, (0.65 + 0.35 * beatPulse) * strength);
-        // Horizontal cinema anamorphic flare bar across bright center
         float flareY = sin(stepTick * 1.7 + seed) * 0.18;
         float horizBar = exp(-abs(p.y - flareY) * 42.0) * exp(-abs(p.x) * 1.4);
         float coreGlow = exp(-length(p - vec2(0.0, flareY)) * 8.0);
         lineLayer += mix(vec3(0.25, 0.78, 1.0), patCol, 0.5) * (horizBar * 0.75 + coreGlow * 0.65) * (0.5 + 0.6 * beatPulse) * strength;
-    }
-    // 47: DATHOR — UNREAL MODERN DEMOSCENE OVERDRIVE
-    else {
-        // 1. 3D camera banking + snappy beat zoom
+    } else {
         float bankAngle = sin(ampT * 1.1 + stepTick * 0.8) * 0.18 * warpScale;
         float zPersp = max(0.55, 1.0 + p.x * sin(stepTick * 1.3) * 0.32 * warpScale);
         vec2 dp = rotate2D(p / zPersp, bankAngle) / (1.0 + 0.14 * beatPulse * warpScale);
         dp.x /= aspect;
         outUv = abs(mod(dp + 0.5 + 1.0, 2.0) - 1.0);
-
-        // 2. Chromatic ghost trails + volumetric bloom + HUD horizon grid
         chromaTrailAmt = max(chromaTrailAmt, 0.72 * strength);
         neonBloomAmt = max(neonBloomAmt, (0.55 + 0.45 * beatPulse) * strength);
         zoomBlurAmt = max(zoomBlurAmt, 0.35 * beatPulse * strength);
-
         float zFloor = 0.30 / max(abs(p.y + 0.32), 0.06);
         float wire = max(crispLine(p.x * zFloor * 1.8 + ampT * 1.2, 0.045), crispLine(zFloor * 1.5 - ampT * 3.0, 0.045));
         float horizonMask = smoothstep(-0.02, -0.20, p.y) * exp(-zFloor * 0.20);
@@ -957,7 +807,6 @@ void main() {
     vec3 cleanCol = texture2D(tDiffuse, uv).rgb;
     float activeEnv = clamp(uGlitchActive, 0.0, 1.0);
 
-    // When no glitch burst is active, pass through the original shader 100% untouched
     if (activeEnv <= 0.001) {
         gl_FragColor = vec4(cleanCol, 1.0);
         return;
@@ -984,7 +833,6 @@ void main() {
     float darknessBoost = 1.0;
     vec3 adaptiveCol = getSceneAdaptiveColor(cleanCol, t * 0.08 + floor(uBeatStep) * 0.11 + uRandomSeed * 0.15, darknessBoost);
 
-    // 1. BEAT-SYNCED MODERN CAMERA RIG
     uv = applyModernCameraRig(
         uv,
         aspect,
@@ -1034,7 +882,6 @@ void main() {
         ledWallAmt, neonBloomAmt, freezeZoomAmt, chromaTrailAmt, vortexTrailAmt, letterboxAmt
     );
 
-    // 2. FFT SPECTRAL SLICE GLITCHES
     float spectralSpike = 0.0;
     float burstEnv = clamp(max(uMicroGlitch, beat * 0.85), 0.0, 1.0);
     float activeGlitchGain = sizeGlitchScale * (0.85 + 0.65 * burstEnv) * activeEnv;
@@ -1048,7 +895,6 @@ void main() {
         spectralSpike
     );
 
-    // 3. FREQUENCY-SPLIT RGBA CHROMATIC DISPERSION + WHIP-PAN / ZOOM-BURST BLUR
     float baseChroma = clamp(
         (0.0012 + 0.003 * spectralSpike + 0.0032 * uMicroGlitch) * max(0.6, sizeWarpScale) * chromaBoost * activeEnv,
         0.0,
@@ -1065,7 +911,6 @@ void main() {
     float b = texture2D(tDiffuse, clamp(uv + blueOffset, 0.001, 0.999)).b;
     vec3 col = vec3(r, g, b);
 
-    // Freeze-frame impact zoom blends frozen tPrevFrame with live zoomed punch
     if (freezeZoomAmt > 0.01) {
         vec3 frozenCol = texture2D(tPrevFrame, clamp(uv, 0.001, 0.999)).rgb;
         col = mix(col, frozenCol, clamp(freezeZoomAmt * 0.72, 0.0, 0.72));
@@ -1088,7 +933,6 @@ void main() {
         col = mix(col, max(col, rays * 0.27), clamp(zoomBlurAmt * 0.78, 0.0, 0.78));
     }
 
-    // 4. ANAMORPHIC THRESHOLD NEON BLOOM
     if (neonBloomAmt > 0.01) {
         vec3 flare = vec3(0.0);
         for (int k = -2; k <= 2; k++) {
@@ -1100,7 +944,6 @@ void main() {
         col += (flare * 0.24) * adaptiveCol * neonBloomAmt * 1.4;
     }
 
-    // 5. RGB LED DOT-MATRIX MASK
     if (ledWallAmt > 0.01) {
         float cells = mix(64.0, 38.0, beat * clamp(ledWallAmt, 0.0, 1.0));
         vec2 grid = vec2(cells * aspect, cells);
@@ -1111,7 +954,6 @@ void main() {
         col = mix(col, col * (0.25 + 1.15 * dotMask), clamp(ledWallAmt * 0.85, 0.0, 0.85));
     }
 
-    // 6. COLOR BITCRUSH & THERMAL FALSE-COLOR LUT
     if (bitCrushAmt > 0.01) {
         float levels = mix(24.0, 5.0, clamp(bitCrushAmt, 0.0, 1.0));
         vec3 crushed = floor(col * levels + 0.5) / levels;
@@ -1123,7 +965,6 @@ void main() {
         col = mix(col, therm, clamp(thermalMix * 0.75, 0.0, 0.75));
     }
 
-    // 7. TRAIL ALTERNATIVES: OPTICAL-FLOW, RGB CHROMATIC ECHO & SPIRAL VORTEX TRAILS
     vec2 grad = getLumaGradient(vUv);
     vec2 lateralDrift = vec2(sin(t * 0.7), cos(t * 0.5)) * 0.0015;
     vec2 fbUv = vUv + lateralDrift - grad * (0.003 + 0.004 * beat) * sizeWarpScale;
@@ -1153,7 +994,6 @@ void main() {
         col = mix(col, prevCol, sliceBand * clamp(timeSliceMix * 0.65, 0.0, 0.65));
     }
 
-    // Subtle RGB sub-pixel aperture
     if (crtMatrixAmt > 0.005) {
         vec2 px = vUv * iResolution.xy;
         vec3 triad = vec3(
@@ -1164,12 +1004,10 @@ void main() {
         col = mix(col, col * triad * 1.06, clamp(crtMatrixAmt, 0.0, 0.36));
     }
 
-    // 8. CONTRAST-ADAPTIVE SCREEN-BLEND OF GEOMETRIC & VECTOR PATTERNS
     vec3 crispLines = lineLayer * (0.30 + 0.22 * beat);
     col = 1.0 - (1.0 - col) * (1.0 - clamp(crispLines, 0.0, 0.48));
     col += crispLines * 0.22;
 
-    // 9. RADIAL IRIS SHUTTER & CINEMA LETTERBOX SLAM
     if (radialIrisAmt > 0.01) {
         float irisOpen = mix(0.32, 0.78, beat);
         float irisMask = smoothstep(irisOpen + 0.22, irisOpen - 0.12, length(p));
@@ -1181,7 +1019,6 @@ void main() {
         col *= mix(1.0, 1.0 - barMask, clamp(letterboxAmt * 0.92, 0.0, 0.92));
     }
 
-    // 10. RHYTHMIC STROBE & NEGATIVE INVERSION PULSE
     float totalStrobe = max(uStrobeFlash, extraStrobe) * activeEnv;
     if (totalStrobe > 0.005) {
         float strobeStrength = totalStrobe * ((uSizeLevel == 0) ? 0.24 : ((uSizeLevel == 1) ? 0.44 : ((uSizeLevel == 2) ? 0.68 : ((uSizeLevel == 3) ? 0.85 : 0.95))));
@@ -1198,7 +1035,6 @@ void main() {
         col = mix(col, negCol, clamp(negativePulse, 0.0, 0.85));
     }
 
-    // Fine sensor grain (scaled by activeEnv so idle shader has zero noise)
     float grain = (hash12(vUv * iResolution.xy + fract(t) * 311.0) - 0.5) * 0.011 * activeEnv;
     col += grain;
 
@@ -1207,6 +1043,8 @@ void main() {
 }
 `;
 
+const ALL_48_MODE_IDS: readonly number[] = Array.from({ length: 48 }, (_, i) => i);
+
 export class ShaderGlitchPass {
     public target: WebGLRenderTarget;
     private feedbackTargets: [WebGLRenderTarget, WebGLRenderTarget];
@@ -1214,6 +1052,7 @@ export class ShaderGlitchPass {
     private fbWriteIndex: number = 1;
 
     public material: ShaderMaterial;
+    public displayMaterial: MeshBasicMaterial;
     private captureScene: Scene;
     private feedbackScene: Scene;
     private camera: OrthographicCamera;
@@ -1223,33 +1062,47 @@ export class ShaderGlitchPass {
     private size: GlitchLayerSize = 'random';
     private lockedMode: number | null = null;
     private autoEnabled: boolean = true;
+    private glitchPercentage: number = DEFAULT_GLITCH_PERCENTAGE;
     private customPool: number[] | null = null;
     private externalEnvelope: number | null = null;
     private externalMode: number | null = null;
     private pendingBurst: { modeId: number | null; duration: number } | null = null;
     private lastRenderTime: number = 0;
     private recentModes: number[] = [];
+    private shaderReady: boolean = false;
 
-    private rollingEnergyAvg: number = 0.20;
+    private rollingBassAvg: number = 0.14;
+    private rollingMidAvg: number = 0.12;
+    private rollingHighAvg: number = 0.08;
     private silenceFrames: number = 0;
 
+    private fftEnvelope: number = 0;
+    private lastFftEnvelope: number = 0;
     private beatPulse: number = 0;
     private beatStep: number = 0;
     private lastBeatTime: number = -1;
+    private lastModeSwitchTime: number = -1;
     private strobeFlash: number = 0;
     private strobeMode: number = 0;
     private lastStrobeTime: number = -1;
 
     private burstStart: number = -10;
     private burstEnd: number = -10;
-    private nextAllowedBurstTime: number = 1.0;
     private useSecondaryLayer: boolean = false;
 
     private primaryMode: number = 0;
     private secondaryMode: number = 8;
-    private microGlitchEnd: number = 0;
+    private microGlitchEnv: number = 0;
 
-    constructor(width: number, height: number, audioTex?: DataTexture, initialSize: GlitchLayerSize = 'random') {
+    constructor(
+        width: number,
+        height: number,
+        audioTex?: DataTexture,
+        initialSize: GlitchLayerSize = 'random',
+        initialPercentage: number = DEFAULT_GLITCH_PERCENTAGE
+    ) {
+        const w = Math.max(1, Math.round(width));
+        const h = Math.max(1, Math.round(height));
         const rtOpts = {
             minFilter: LinearFilter,
             magFilter: LinearFilter,
@@ -1259,27 +1112,29 @@ export class ShaderGlitchPass {
             stencilBuffer: false,
         };
 
-        this.target = new WebGLRenderTarget(width, height, rtOpts);
+        this.target = new WebGLRenderTarget(w, h, rtOpts);
         this.feedbackTargets = [
-            new WebGLRenderTarget(width, height, rtOpts),
-            new WebGLRenderTarget(width, height, rtOpts),
+            new WebGLRenderTarget(w, h, rtOpts),
+            new WebGLRenderTarget(w, h, rtOpts),
         ];
 
         this.material = new ShaderMaterial({
             vertexShader: GLITCH_VERTEX_SHADER,
             fragmentShader: ADAPTIVE_48MODE_FRAGMENT_SHADER,
+            depthTest: false,
+            depthWrite: false,
             uniforms: {
                 tDiffuse: { value: this.target.texture },
                 tPrevFrame: { value: this.feedbackTargets[0].texture },
                 iAudioData: { value: audioTex ?? null },
                 iTime: { value: 0 },
                 iAmplifiedTime: { value: 0 },
-                iResolution: { value: new Vector3(width, height, 1) },
-                uSizeLevel: { value: 2 },
+                iResolution: { value: new Vector3(w, h, 1) },
+                uSizeLevel: { value: 3 },
                 uPrimaryMode: { value: 0 },
                 uSecondaryMode: { value: 8 },
                 uPrimaryMix: { value: 0.95 },
-                uSecondaryMix: { value: 0.72 },
+                uSecondaryMix: { value: 0.75 },
                 uGlitchActive: { value: 0.0 },
                 uBeatPulse: { value: 0.0 },
                 uBeatStep: { value: 0.0 },
@@ -1288,19 +1143,30 @@ export class ShaderGlitchPass {
                 uMicroGlitch: { value: 0.0 },
                 uFeedbackAmount: { value: 0.36 },
                 uRandomSeed: { value: Math.random() * 256.0 },
-                uIntensity: { value: 0.22 },
+                uIntensity: { value: 0.85 },
             },
+        });
+
+        this.displayMaterial = new MeshBasicMaterial({
+            map: this.feedbackTargets[0].texture,
+            side: DoubleSide,
+            depthTest: false,
+            depthWrite: false,
+            toneMapped: false,
         });
 
         this.camera = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
         this.captureScene = new Scene();
         this.captureQuad = new Mesh(new PlaneGeometry(2, 2), this.material);
+        this.captureQuad.frustumCulled = false;
         this.captureScene.add(this.captureQuad);
 
         this.feedbackScene = new Scene();
         this.feedbackQuad = new Mesh(new PlaneGeometry(2, 2), this.material);
+        this.feedbackQuad.frustumCulled = false;
         this.feedbackScene.add(this.feedbackQuad);
 
+        this.setGlitchPercentage(initialPercentage);
         this.setSize(initialSize);
     }
 
@@ -1322,17 +1188,31 @@ export class ShaderGlitchPass {
             case 'random':
                 return 1 + Math.floor(Math.random() * 4);
             default:
-                return 1;
+                return 2;
         }
+    }
+
+    public setGlitchPercentage(percentage: number) {
+        if (!Number.isFinite(percentage)) return;
+        const clamped = Math.max(0, Math.min(100, percentage));
+        if (this.glitchPercentage !== clamped) {
+            console.log(`[GLITCH][CONFIG] glitchPercentage=${clamped.toFixed(0)}%`);
+        }
+        this.glitchPercentage = clamped;
+    }
+
+    public getGlitchPercentage(): number {
+        return this.glitchPercentage;
     }
 
     public setSize(size: GlitchLayerSize) {
         this.size = size;
         this.recentModes = [];
-        this.material.uniforms.uSizeLevel.value = this.resolveSizeLevel(size);
-
-        console.log(`[ShaderGlitchPass] Preset set to "${size}" (pool size: ${this.getActivePool().length} modes)`);
-
+        const level = this.resolveSizeLevel(size);
+        this.material.uniforms.uSizeLevel.value = level;
+        console.log(
+            `[GLITCH][CONFIG] size="${size}" | uSizeLevel=${level} | auto=${this.autoEnabled} | pct=${this.glitchPercentage}% | intensity=${this.material.uniforms.uIntensity.value.toFixed(2)} | pool=${this.getActivePool().length} modes`
+        );
         this.ensureModesInPool();
     }
 
@@ -1350,8 +1230,10 @@ export class ShaderGlitchPass {
         }
     }
 
-    /** Enables/disables the automatic audio-driven random bursts. Manual triggers, locks and envelopes keep working. */
     public setAutoEnabled(enabled: boolean) {
+        if (this.autoEnabled !== enabled) {
+            console.log(`[GLITCH][CONFIG] Auto FFT reactivity ${enabled ? 'ENABLED' : 'DISABLED'}`);
+        }
         this.autoEnabled = enabled;
     }
 
@@ -1359,10 +1241,6 @@ export class ShaderGlitchPass {
         return this.autoEnabled;
     }
 
-    /**
-     * Restricts random picks to the given mode ids. null falls back to the preset pool.
-     * An empty list disables automatic bursts (manual triggers then use the preset pool).
-     */
     public setModePool(pool: readonly number[] | null) {
         this.customPool = normalizeGlitchPool(pool);
         this.recentModes = [];
@@ -1373,19 +1251,17 @@ export class ShaderGlitchPass {
         return this.lockedMode;
     }
 
-    /** Fires a one-shot burst on the next rendered frame (works even with auto bursts disabled). */
     public triggerBurst(modeId?: number | null, durationSec?: number) {
         const duration = typeof durationSec === 'number' && durationSec > 0 ? durationSec : 0.9 + Math.random() * 0.6;
         this.pendingBurst = { modeId: isValidGlitchModeId(modeId) ? modeId : null, duration };
     }
 
-    /**
-     * Drives the glitch from an external 0..1 envelope (e.g. transition progress) instead of the audio burst
-     * logic. Pass null to release. The mode is chosen when the envelope starts: the given id, else a pool pick.
-     */
     public setExternalEnvelope(value: number | null, modeId?: number | null) {
         if (value === null) {
             if (this.externalEnvelope !== null) {
+                console.log(
+                    `[GLITCH][EVENT] Transition envelope ENDED (mode=${this.externalMode !== null ? this.formatModeLabel(this.externalMode) : 'none'})`
+                );
                 this.externalEnvelope = null;
                 this.externalMode = null;
                 if (this.lockedMode !== null) this.applyModes(this.lockedMode, this.lockedMode);
@@ -1397,19 +1273,44 @@ export class ShaderGlitchPass {
             this.externalMode = primary;
             this.applyModes(primary, primary);
             this.material.uniforms.uRandomSeed.value = Math.random() * 512.0;
-            console.log(`[ShaderGlitchPass] Envelope -> ${this.formatModeLabel(primary)}`);
+            console.log(
+                `[GLITCH][EXEC] Transition Envelope -> ${this.formatModeLabel(primary)} | intensity=${this.material.uniforms.uIntensity.value.toFixed(2)}`
+            );
         }
         this.externalEnvelope = Math.max(0, Math.min(1, value));
     }
 
-    /** True when rendering the pass would be a pure passthrough, so callers can skip it. */
     public isIdle(): boolean {
+        const pctFactor = this.glitchPercentage / 100;
+        if (
+            pctFactor <= 0.001 &&
+            this.lockedMode === null &&
+            this.externalEnvelope === null &&
+            this.pendingBurst === null &&
+            this.lastRenderTime > this.burstEnd
+        ) {
+            return true;
+        }
         return (
             !this.autoEnabled &&
             this.lockedMode === null &&
             this.externalEnvelope === null &&
             this.pendingBurst === null &&
-            this.lastRenderTime > this.burstEnd
+            this.lastRenderTime > this.burstEnd &&
+            this.strobeFlash < 0.02 &&
+            this.fftEnvelope < 0.03
+        );
+    }
+
+    public isVisuallyActive(): boolean {
+        if (!this.shaderReady) return false;
+        return (
+            this.lockedMode !== null ||
+            this.externalEnvelope !== null ||
+            this.pendingBurst !== null ||
+            this.lastRenderTime <= this.burstEnd ||
+            this.lastFftEnvelope >= 0.04 ||
+            this.strobeFlash >= 0.02
         );
     }
 
@@ -1424,13 +1325,13 @@ export class ShaderGlitchPass {
         if (modeId === null || modeId < 0 || modeId >= GLITCH_MODES.length) {
             if (this.lockedMode === null) return;
             this.lockedMode = null;
-            console.log('[ShaderGlitchPass] Mode lock cleared');
+            console.log('[GLITCH][CONFIG] Mode lock cleared');
             return;
         }
         if (this.lockedMode === modeId) return;
         this.lockedMode = modeId;
         this.applyModes(modeId, modeId);
-        console.log(`[ShaderGlitchPass] Locked -> ${this.formatModeLabel(modeId)}`);
+        console.log(`[GLITCH][EXEC] Locked Mode -> ${this.formatModeLabel(modeId)}`);
     }
 
     public setIntensity(intensity: number) {
@@ -1443,15 +1344,17 @@ export class ShaderGlitchPass {
     }
 
     public resize(width: number, height: number) {
-        this.target.setSize(width, height);
-        this.feedbackTargets[0].setSize(width, height);
-        this.feedbackTargets[1].setSize(width, height);
-        this.material.uniforms.iResolution.value.set(width, height, 1);
+        const w = Math.max(1, Math.round(width));
+        const h = Math.max(1, Math.round(height));
+        this.target.setSize(w, h);
+        this.feedbackTargets[0].setSize(w, h);
+        this.feedbackTargets[1].setSize(w, h);
+        this.material.uniforms.iResolution.value.set(w, h, 1);
     }
 
     public getActivePool(): readonly number[] {
         if (this.customPool && this.customPool.length > 0) return this.customPool;
-        return MODE_POOLS[this.size] ?? MODE_POOLS.random;
+        return ALL_48_MODE_IDS;
     }
 
     private pickNextMode(excludeA: number, excludeB: number): number {
@@ -1460,7 +1363,7 @@ export class ShaderGlitchPass {
         if (pool.length === 0) return 0;
         if (pool.length === 1) return pool[0];
 
-        const maxHistory = Math.min(22, Math.floor(pool.length * 0.65));
+        const maxHistory = Math.min(18, Math.floor(pool.length * 0.5));
         const candidates = pool.filter(
             (id) => id !== excludeA && id !== excludeB && !this.recentModes.includes(id)
         );
@@ -1481,39 +1384,55 @@ export class ShaderGlitchPass {
         time: number,
         amplifiedTime: number,
         audioTex: Texture,
-        bassEnergy: number = 0
+        audio: number | GlitchAudioMetrics = 0
     ) {
-        const prevTarget = gl.getRenderTarget();
+        if (!this.shaderReady) {
+            if (!ShaderTransitionPass.areMaterialsReady(gl, [this.material])) {
+                return;
+            }
+            this.shaderReady = true;
+        }
+
         this.lastRenderTime = time;
 
         if (time < this.burstStart) {
             this.burstStart = -10;
             this.burstEnd = -10;
-            this.nextAllowedBurstTime = time + 1.0;
             this.lastBeatTime = -1;
+            this.lastModeSwitchTime = -1;
             this.lastStrobeTime = -1;
         }
 
-        this.captureQuad.material = sourceMaterial;
-        gl.setRenderTarget(this.target);
-        gl.clear(true, true, false);
-        gl.render(this.captureScene, this.camera);
+        const bassEnergy = typeof audio === 'number' ? audio : audio.bass;
+        const midEnergy = typeof audio === 'number' ? audio * 0.75 : audio.mid;
+        const highEnergy = typeof audio === 'number' ? audio * 0.5 : audio.high;
+        const pctScale = Math.max(0, Math.min(1, this.glitchPercentage / 100));
 
-        const minSignalFloor = 0.035;
-        if (bassEnergy < minSignalFloor) {
+        const minSignalFloor = 0.025;
+        const totalSignal = Math.max(bassEnergy, midEnergy, highEnergy);
+        if (totalSignal < minSignalFloor) {
             this.silenceFrames++;
-            this.beatPulse *= 0.82;
+            this.beatPulse *= 0.80;
+            this.fftEnvelope *= 0.76;
+            this.microGlitchEnv *= 0.76;
         } else {
             this.silenceFrames = 0;
-            const alpha = bassEnergy > this.rollingEnergyAvg ? 0.02 : 0.05;
-            this.rollingEnergyAvg = this.rollingEnergyAvg * (1.0 - alpha) + bassEnergy * alpha;
+            const bassAlpha = bassEnergy > this.rollingBassAvg ? 0.035 : 0.08;
+            const midAlpha = midEnergy > this.rollingMidAvg ? 0.045 : 0.09;
+            const highAlpha = highEnergy > this.rollingHighAvg ? 0.055 : 0.11;
+            this.rollingBassAvg = this.rollingBassAvg * (1.0 - bassAlpha) + bassEnergy * bassAlpha;
+            this.rollingMidAvg = this.rollingMidAvg * (1.0 - midAlpha) + midEnergy * midAlpha;
+            this.rollingHighAvg = this.rollingHighAvg * (1.0 - highAlpha) + highEnergy * highAlpha;
         }
+
+        const bassFlux = Math.max(0, bassEnergy - this.rollingBassAvg * 1.05);
+        const midFlux = Math.max(0, midEnergy - this.rollingMidAvg * 1.06);
+        const highFlux = Math.max(0, highEnergy - this.rollingHighAvg * 1.07);
 
         const isHighTier =
             this.size === 'large' || this.size === 'xl' || this.size === 'dathor' || this.size === 'random';
-        const spikeRatio = isHighTier ? 1.10 : this.size === 'small' ? 1.18 : 1.14;
-        const dynamicThreshold = Math.max(minSignalFloor, this.rollingEnergyAvg * spikeRatio);
-        const minBeatInterval = 0.22;
+        const dynamicThreshold = Math.max(minSignalFloor, this.rollingBassAvg * 1.08);
+        const minBeatInterval = 0.18;
         let beatJustTriggered = false;
 
         if (
@@ -1523,108 +1442,126 @@ export class ShaderGlitchPass {
         ) {
             this.lastBeatTime = time;
             this.beatStep += 1.0;
-            this.beatPulse = 1.0;
+            this.beatPulse = Math.min(1.0, (0.55 + bassFlux * 3.0) * Math.max(0.25, pctScale));
             beatJustTriggered = true;
         } else {
-            this.beatPulse *= 0.86;
+            this.beatPulse *= 0.84;
         }
 
         const manualBurst = this.pendingBurst;
         this.pendingBurst = null;
-        const autoBurst =
-            this.autoEnabled &&
-            !(this.customPool && this.customPool.length === 0) &&
-            this.externalEnvelope === null &&
-            time >= this.burstEnd &&
-            time >= this.nextAllowedBurstTime &&
-            beatJustTriggered;
-
         if (this.lockedMode === null && manualBurst) {
             const primary = manualBurst.modeId ?? this.pickNextMode(this.primaryMode, this.secondaryMode);
             this.useSecondaryLayer = false;
             this.applyModes(primary, primary);
             this.burstStart = time;
             this.burstEnd = time + manualBurst.duration;
-            this.nextAllowedBurstTime = this.burstEnd + 1.0;
             this.material.uniforms.uRandomSeed.value = Math.random() * 512.0;
-            console.log(`[ShaderGlitchPass] Manual burst (${manualBurst.duration.toFixed(2)}s) -> ${this.formatModeLabel(primary)}`);
-        } else if (this.lockedMode === null && autoBurst) {
-            this.primaryMode = this.pickNextMode(this.primaryMode, this.secondaryMode);
-            this.secondaryMode = this.pickNextMode(this.secondaryMode, this.primaryMode);
-            this.useSecondaryLayer = Math.random() < (this.size === 'dathor' ? 0.70 : 0.55);
-
-            const burstDur =
-                this.size === 'small'
-                    ? 0.65 + Math.random() * 0.65
-                    : isHighTier
-                    ? 0.90 + Math.random() * 0.95
-                    : 0.75 + Math.random() * 0.80;
-
-            const cooldown =
-                this.size === 'small'
-                    ? 2.8 + Math.random() * 2.6
-                    : isHighTier
-                    ? 1.8 + Math.random() * 2.4
-                    : 2.2 + Math.random() * 2.5;
-
-            this.burstStart = time;
-            this.burstEnd = time + burstDur;
-            this.nextAllowedBurstTime = this.burstEnd + cooldown;
-
-            this.material.uniforms.uPrimaryMode.value = this.primaryMode;
-            this.material.uniforms.uSecondaryMode.value = this.secondaryMode;
-            this.material.uniforms.uRandomSeed.value = Math.random() * 512.0;
-            if (this.size === 'random') {
-                this.material.uniforms.uSizeLevel.value = 1 + Math.floor(Math.random() * 4);
-            }
-
             console.log(
-                `[ShaderGlitchPass] Burst (${burstDur.toFixed(2)}s, next in ${cooldown.toFixed(1)}s) -> Primary: ${this.formatModeLabel(this.primaryMode)}${
-                    this.useSecondaryLayer ? ` + Secondary: ${this.formatModeLabel(this.secondaryMode)}` : ''
-                }`
+                `[GLITCH][EXEC] Manual Burst (${manualBurst.duration.toFixed(2)}s) -> ${this.formatModeLabel(primary)} | pct=${this.glitchPercentage}%`
             );
         }
+
+        const poolAvailable = !(this.customPool && this.customPool.length === 0);
+        if (this.autoEnabled && poolAvailable && pctScale > 0.001 && this.silenceFrames === 0) {
+            const gateFloor = (1.0 - pctScale) * 0.14;
+            const rawDrive = Math.max(0, bassFlux * 4.2 + midFlux * 4.5 + highFlux * 3.0 - gateFloor);
+            const targetEnv = Math.min(1.0, rawDrive * (0.20 + 0.90 * pctScale));
+
+            this.fftEnvelope = Math.max(targetEnv, this.fftEnvelope * 0.78);
+
+            const switchCooldown = Math.max(0.22, 0.70 - pctScale * 0.45);
+            const switchThreshold = Math.max(0.035, 0.14 - pctScale * 0.09);
+            if (
+                this.lockedMode === null &&
+                this.externalEnvelope === null &&
+                (bassFlux > switchThreshold || midFlux > switchThreshold) &&
+                time - this.lastModeSwitchTime > switchCooldown
+            ) {
+                this.lastModeSwitchTime = time;
+                this.primaryMode = this.pickNextMode(this.primaryMode, this.secondaryMode);
+                this.secondaryMode = this.pickNextMode(this.secondaryMode, this.primaryMode);
+                this.useSecondaryLayer = pctScale > 0.35 && Math.random() < 0.35 + pctScale * 0.45;
+                this.material.uniforms.uPrimaryMode.value = this.primaryMode;
+                this.material.uniforms.uSecondaryMode.value = this.secondaryMode;
+                this.material.uniforms.uRandomSeed.value = Math.random() * 512.0;
+                if (this.size === 'random') {
+                    this.material.uniforms.uSizeLevel.value = 1 + Math.floor(Math.random() * 4);
+                }
+            }
+        } else {
+            this.fftEnvelope *= 0.78;
+        }
+
+        if (this.fftEnvelope < 0.03) this.fftEnvelope = 0.0;
 
         let glitchActiveEnv = 0.0;
         if (this.externalEnvelope !== null) {
             glitchActiveEnv = this.externalEnvelope;
         } else if (this.lockedMode !== null) {
-            glitchActiveEnv = Math.min(1.0, 0.70 + this.beatPulse * 0.30);
+            glitchActiveEnv = Math.min(1.0, (0.55 + this.beatPulse * 0.45) * Math.max(0.15, pctScale));
         } else if (time >= this.burstStart && time <= this.burstEnd) {
             const elapsed = time - this.burstStart;
             const remaining = this.burstEnd - time;
             const attack = Math.min(1.0, elapsed / 0.06);
             const release = Math.min(1.0, remaining / 0.16);
-            const audioPump = Math.min(1.0, 0.80 + this.beatPulse * 0.20);
-            glitchActiveEnv = attack * release * audioPump;
+            glitchActiveEnv = Math.max(this.fftEnvelope, attack * release * (0.85 + this.beatPulse * 0.15));
+        } else if (this.autoEnabled) {
+            glitchActiveEnv = this.fftEnvelope;
         }
 
-        if (glitchActiveEnv > 0.15 && beatJustTriggered) {
-            const strobeCooldown = isHighTier ? 0.30 : 0.55;
-            const strobeChance = isHighTier ? 0.50 : 0.30;
+        this.lastFftEnvelope = glitchActiveEnv;
+
+        if (glitchActiveEnv > 0.18 && beatJustTriggered && pctScale > 0.15) {
+            const strobeCooldown = isHighTier ? 0.28 : 0.45;
+            const strobeChance = 0.25 + 0.45 * pctScale;
             if (time - this.lastStrobeTime > strobeCooldown && Math.random() < strobeChance) {
                 this.lastStrobeTime = time;
-                this.strobeFlash = 1.0;
+                this.strobeFlash = Math.min(1.0, 0.45 + 0.55 * pctScale);
                 this.strobeMode = Math.random() > 0.50 ? 1.0 : 0.0;
-            }
-            if (time >= this.microGlitchEnd && Math.random() < 0.75) {
-                this.microGlitchEnd = time + (0.08 + Math.random() * 0.09);
             }
         }
 
         this.strobeFlash *= 0.62;
-        if (this.strobeFlash < 0.01) this.strobeFlash = 0.0;
-        const microGlitch = glitchActiveEnv > 0.1 && time < this.microGlitchEnd ? 1.0 : 0.0;
+        if (this.strobeFlash < 0.02) this.strobeFlash = 0.0;
 
-        const primaryEnv = glitchActiveEnv > 0.001 ? Math.min(1.0, 0.78 + this.beatPulse * 0.22) : 0.0;
+        const targetMicro = glitchActiveEnv > 0.08
+            ? Math.min(1.0, (highFlux * 5.5 + Math.max(0, highEnergy - 0.35) * 1.2) * pctScale)
+            : 0.0;
+        this.microGlitchEnv = Math.max(targetMicro, this.microGlitchEnv * 0.78);
+        if (this.microGlitchEnv < 0.01) this.microGlitchEnv = 0.0;
+
+        const primaryEnv = glitchActiveEnv > 0.001
+            ? Math.min(1.0, (0.55 + 0.45 * Math.max(this.beatPulse, midFlux * 3.5)) * (0.35 + 0.65 * pctScale))
+            : 0.0;
         const secondaryEnv =
             glitchActiveEnv > 0.001 && this.useSecondaryLayer && this.lockedMode === null && this.externalEnvelope === null
-                ? Math.min(0.90, 0.55 + this.beatPulse * 0.35)
+                ? Math.min(0.92, (0.35 + 0.55 * Math.max(this.beatPulse, highEnergy)) * pctScale)
                 : 0.0;
+
+        if (!this.isVisuallyActive()) {
+            return;
+        }
+
+        const prevTarget = gl.getRenderTarget();
+        const w = this.target.width;
+        const h = this.target.height;
+
+        const srcRes = (sourceMaterial.uniforms as any)?.iResolution?.value;
+        const prevSrcRes = srcRes?.clone?.();
+        if (srcRes?.set) srcRes.set(w, h, 1.0);
+
+        this.captureQuad.material = sourceMaterial;
+        gl.setRenderTarget(this.target);
+        gl.clear(true, true, false);
+        gl.render(this.captureScene, this.camera);
+
+        if (prevSrcRes && srcRes?.copy) srcRes.copy(prevSrcRes);
 
         const readFb = this.feedbackTargets[this.fbReadIndex];
         const writeFb = this.feedbackTargets[this.fbWriteIndex];
 
+        this.material.uniforms.tDiffuse.value = this.target.texture;
         this.material.uniforms.tPrevFrame.value = readFb.texture;
         this.material.uniforms.iTime.value = time;
         this.material.uniforms.iAmplifiedTime.value = amplifiedTime;
@@ -1636,12 +1573,17 @@ export class ShaderGlitchPass {
         this.material.uniforms.uBeatStep.value = this.beatStep;
         this.material.uniforms.uStrobeFlash.value = this.strobeFlash * glitchActiveEnv;
         this.material.uniforms.uStrobeMode.value = this.strobeMode;
-        this.material.uniforms.uMicroGlitch.value = microGlitch;
+        this.material.uniforms.uMicroGlitch.value = this.microGlitchEnv;
         this.material.uniforms.uFeedbackAmount.value = (0.36 + bassEnergy * 0.22) * glitchActiveEnv;
 
         gl.setRenderTarget(writeFb);
         gl.clear(true, true, false);
         gl.render(this.feedbackScene, this.camera);
+
+        if (this.displayMaterial.map !== writeFb.texture) {
+            this.displayMaterial.map = writeFb.texture;
+            this.displayMaterial.needsUpdate = true;
+        }
 
         const tmp = this.fbReadIndex;
         this.fbReadIndex = this.fbWriteIndex;
@@ -1655,6 +1597,7 @@ export class ShaderGlitchPass {
         this.feedbackTargets[0].dispose();
         this.feedbackTargets[1].dispose();
         this.material.dispose();
+        this.displayMaterial.dispose();
         this.captureQuad.geometry.dispose();
         this.feedbackQuad.geometry.dispose();
     }
