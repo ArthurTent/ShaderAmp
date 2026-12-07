@@ -17,9 +17,6 @@ import {
     Vector4,
     VideoTexture,
     ShaderMaterial,
-    Scene,
-    PlaneGeometry,
-    Mesh,
     LinearFilter,
     NearestFilter,
     FloatType,
@@ -44,7 +41,7 @@ import { resizeRenderTargetPreserving } from "./renderTargetResize";
 import { smoothFrameRate } from "@src/helpers/frameRate";
 import { createGamepadUniformValue, fillGamepadUniform, readFirstGamepad } from "@src/helpers/gamepadUniform";
 import { ShaderTransitionPass, TransitionEffect, TRANSITION_EFFECT_CONFIGS, BUILTIN_TRANSITION_EFFECTS } from "@src/helpers/ShaderTransitionPass";
-import { ShaderGlitchPass } from "@src/helpers/ShaderGlitchPass";
+import { ShaderGlitchPass, DEFAULT_GLITCH_PERCENTAGE } from "@src/helpers/ShaderGlitchPass";
 import { glitchTransitionMode } from "@src/helpers/glitchModes";
 import { GlitchRuntime } from "./analyzer/glitchRuntime";
 import { loadOverlayChannels, OverlayChannelResources } from "./overlayChannels";
@@ -68,7 +65,6 @@ import {
 } from "./analyzer/constants";
 import type {
     AnalyzerMeshProps,
-    BufferRuntime,
     MaterialProps,
     OverlayRuntime,
     RetiredPassRuntimes,
@@ -83,7 +79,6 @@ import {
 } from "./analyzer/shaderCompiler";
 import {
     disposeBufferRuntimes,
-    disposeFadeMaterial,
     loadMainChannelSlot,
     seekVideoToTime,
     waitForVideoReady,
@@ -99,6 +94,15 @@ import {
 } from "./analyzer/useInputSubscriptions";
 
 Cache.enabled = true;
+
+let persistedOutgoingShaderName: string | null = null;
+let persistedOutgoingIdentity: string | null = null;
+
+export interface CompleteAnalyzerMeshProps extends AnalyzerMeshProps {
+    forceTransitions?: boolean;
+    forceGlitch?: boolean;
+    glitchPercentage?: number;
+}
 
 export const AnalyzerMesh = ({
     analyser,
@@ -126,42 +130,64 @@ export const AnalyzerMesh = ({
     vrActive = false,
     overlay = null,
     glitchSceneState = null,
-}: AnalyzerMeshProps) => {
+    forceTransitions = true,
+    forceGlitch = true,
+    glitchPercentage = DEFAULT_GLITCH_PERCENTAGE,
+}: CompleteAnalyzerMeshProps) => {
     const fftSize = shaderObject.metaData?.fftSize || DEFAULT_FFT_SIZE;
     const frequencyBinCount = fftSize / 2;
     const fbcArrayRef = useRef<Uint8Array>(new Uint8Array(new ArrayBuffer(frequencyBinCount)));
     const waveformArrayRef = useRef<Uint8Array>(new Uint8Array(frequencyBinCount));
     const matRef = useRef<ShaderMaterial>(null);
-    const previousMatRef = useRef<ShaderMaterial>(null);
     const transitionPassRef = useRef<ShaderTransitionPass | null>(null);
     const glitchPassRef = useRef<ShaderGlitchPass | null>(null);
 
-    // Effective glitch state: user settings < scene override < live MIDI/joystick input.
     const glitchRuntimeRef = useRef<GlitchRuntime>(new GlitchRuntime());
     const glitchRuntime = glitchRuntimeRef.current;
-    // Whether the glitch material is currently on screen (flips when the pass goes idle/active).
     const [glitchLayerShown, setGlitchLayerShown] = useState<boolean>(false);
     const glitchLayerShownRef = useRef<boolean>(false);
     glitchLayerShownRef.current = glitchLayerShown;
-    // Glitch transition armed for the running shader transition: undefined = none, null = pool pick, n = mode.
     const glitchTransitionRef = useRef<number | null | undefined>(undefined);
+
+    const effectiveGlitchPct = Math.max(0, Math.min(100, glitchPercentage));
+    const effectiveGlitchIntensity = effectiveGlitchPct / 100;
 
     const onGlitchSettings = useCallback(
         (partial: Parameters<GlitchRuntime["updateSettings"]>[0]) => {
-            // Explicit props (embedding hosts) win over stored settings.
-            if (applyShaderAmpGlitchLayer !== undefined) partial = { ...partial, auto: applyShaderAmpGlitchLayer };
-            if (shaderAmpGlitchSize !== undefined) partial = { ...partial, size: shaderAmpGlitchSize };
+            if (forceGlitch) {
+                partial = {
+                    ...partial,
+                    auto: true,
+                    intensity: Math.max(partial.intensity ?? 0, effectiveGlitchIntensity),
+                    size: shaderAmpGlitchSize ?? partial.size ?? "large",
+                };
+            } else {
+                if (applyShaderAmpGlitchLayer !== undefined) partial = { ...partial, auto: applyShaderAmpGlitchLayer };
+                if (shaderAmpGlitchSize !== undefined) partial = { ...partial, size: shaderAmpGlitchSize };
+                if (partial.intensity === undefined) {
+                    partial = { ...partial, intensity: effectiveGlitchIntensity };
+                }
+            }
             glitchRuntime.updateSettings(partial);
+            glitchPassRef.current?.setGlitchPercentage(effectiveGlitchPct);
         },
-        [glitchRuntime, applyShaderAmpGlitchLayer, shaderAmpGlitchSize]
+        [glitchRuntime, forceGlitch, applyShaderAmpGlitchLayer, shaderAmpGlitchSize, effectiveGlitchPct, effectiveGlitchIntensity]
     );
 
     useEffect(() => {
-        const partial: Parameters<GlitchRuntime["updateSettings"]>[0] = {};
-        if (applyShaderAmpGlitchLayer !== undefined) partial.auto = applyShaderAmpGlitchLayer;
-        if (shaderAmpGlitchSize !== undefined) partial.size = shaderAmpGlitchSize;
-        if (Object.keys(partial).length > 0) glitchRuntime.updateSettings(partial);
-    }, [glitchRuntime, applyShaderAmpGlitchLayer, shaderAmpGlitchSize]);
+        const partial: Parameters<GlitchRuntime["updateSettings"]>[0] = {
+            intensity: effectiveGlitchIntensity,
+        };
+        if (forceGlitch) {
+            partial.auto = true;
+            partial.size = shaderAmpGlitchSize ?? "large";
+        } else {
+            if (applyShaderAmpGlitchLayer !== undefined) partial.auto = applyShaderAmpGlitchLayer;
+            if (shaderAmpGlitchSize !== undefined) partial.size = shaderAmpGlitchSize;
+        }
+        glitchRuntime.updateSettings(partial);
+        glitchPassRef.current?.setGlitchPercentage(effectiveGlitchPct);
+    }, [glitchRuntime, forceGlitch, applyShaderAmpGlitchLayer, shaderAmpGlitchSize, effectiveGlitchPct, effectiveGlitchIntensity]);
 
     useEffect(() => {
         glitchRuntime.setSceneState(glitchSceneState);
@@ -170,6 +196,7 @@ export const AnalyzerMesh = ({
     useEffect(() => {
         const handler = (msg: any) => {
             if (msg?.command === GLITCH_PREVIEW && typeof msg.modeId === "number") {
+                console.log(`[GLITCH][EVENT] Preview requested for mode #${msg.modeId}`);
                 glitchRuntime.preview(msg.modeId);
             }
         };
@@ -183,18 +210,29 @@ export const AnalyzerMesh = ({
     const consumedPrewarmRef = useRef<ShaderMaterial | null>(null);
     const [draw_analyzer] = useState(true);
     const [threeProps, setThreeProps] = useState<MaterialProps>();
+    const threePropsRef = useRef<MaterialProps | undefined>(undefined);
+    threePropsRef.current = threeProps;
+    const threePropsReady = Boolean(threeProps);
+
     const [loadedShaderName, setLoadedShaderName] = useState<string>("");
     const [shaderIsVR, setShaderIsVR] = useState<boolean>(false);
     const shaderIsVRCalcRef = useRef<boolean>(false);
     const [loadedShaderIdentity, setLoadedShaderIdentity] = useState<string>("");
     const shaderLoadIdentity = useMemo(() => getShaderLoadIdentity(shaderObject), [shaderObject]);
+    const shaderObjectRef = useRef(shaderObject);
+    shaderObjectRef.current = shaderObject;
     const [loadedRenderScale, setLoadedRenderScale] = useState<number>(renderScale);
     const [loadedVrActive, setLoadedVrActive] = useState<boolean>(vrActive);
-    const [, setPreviousShaderName] = useState<string>("");
-    const [fadeProgress, setFadeProgress] = useState<number>(1.0);
+
+    const fadeProgressRef = useRef<number>(1.0);
     const [isTransitioning, setIsTransitioning] = useState<boolean>(false);
-    const [previousBuffers, setPreviousBuffers] = useState<BufferRuntime[] | undefined>();
+    const isTransitioningRef = useRef<boolean>(false);
+    isTransitioningRef.current = isTransitioning;
+
     const { gl, viewport, size, camera } = useThree();
+    const viewportRef = useRef(viewport);
+    viewportRef.current = viewport;
+
     const stopVideoFrameRef = useRef<boolean>(false);
     const soundEngineRef = useRef<SoundShaderEngine | null>(null);
     const soundChannelTexturesRef = useRef<{
@@ -247,7 +285,6 @@ export const AnalyzerMesh = ({
     const customVideoElementsRef = useRef<HTMLVideoElement[]>([]);
     const customVideoUrlsRef = useRef<string[]>([]);
     const loadDisposablesRef = useRef<Texture[]>([]);
-    const buffersHandedToFadeRef = useRef<boolean>(false);
     const fadeResourcesRef = useRef<{
         textures: Texture[];
         videoElements: HTMLVideoElement[];
@@ -289,11 +326,26 @@ export const AnalyzerMesh = ({
         return isVRShader ? eye : cinemaRenderSize(eye);
     };
 
+    const drawingBufVecRef = useRef(new Vector2());
     const getPassSize = (isVRShader: boolean): { width: number; height: number } => {
         const eye = vrActive ? getXrRenderSize(isVRShader) : null;
+        if (eye) {
+            return {
+                width: Math.max(1, Math.round(eye.width)),
+                height: Math.max(1, Math.round(eye.height)),
+            };
+        }
+        gl.getDrawingBufferSize(drawingBufVecRef.current);
+        if (drawingBufVecRef.current.x > 0 && drawingBufVecRef.current.y > 0) {
+            return {
+                width: Math.max(1, Math.round(drawingBufVecRef.current.x)),
+                height: Math.max(1, Math.round(drawingBufVecRef.current.y)),
+            };
+        }
+        const dpr = gl.getPixelRatio();
         return {
-            width: Math.max(1, Math.round(eye ? eye.width : size.width * renderScale)),
-            height: Math.max(1, Math.round(eye ? eye.height : size.height * renderScale)),
+            width: Math.max(1, Math.round(size.width * dpr * renderScale)),
+            height: Math.max(1, Math.round(size.height * dpr * renderScale)),
         };
     };
 
@@ -358,14 +410,15 @@ export const AnalyzerMesh = ({
         const w = Math.max(1, Math.round(width * TRANSITION_FBO_SCALE));
         const h = Math.max(1, Math.round(height * TRANSITION_FBO_SCALE));
         if (!transitionPassRef.current) {
-            const pass = new ShaderTransitionPass(w, h, threeProps?.tuniform?.iAudioData?.value);
+            const pass = new ShaderTransitionPass(w, h, threePropsRef.current?.tuniform?.iAudioData?.value);
             transitionPassRef.current = pass;
             if (customTransitionShader) pass.setCustomTransitionShader(customTransitionShader);
-            ShaderTransitionPass.precompileShaders(gl, camera, [pass.activeMaterial]);
+            console.log(`[TRANSITION][INIT] Created ShaderTransitionPass (${w}x${h}, builtinEffects=${BUILTIN_TRANSITION_EFFECTS.length})`);
+            ShaderTransitionPass.precompileShaders(gl, camera, [pass.activeMaterial], undefined, undefined, "BuiltinTransitionShader");
         } else {
             transitionPassRef.current.resize(w, h);
         }
-    }, [size.width, size.height, renderScale, threeProps, gl, camera]);
+    }, [size.width, size.height, renderScale, gl, camera]);
 
     useEffect(() => {
         const { width, height } = getPassSize(false);
@@ -373,21 +426,36 @@ export const AnalyzerMesh = ({
             const pass = new ShaderGlitchPass(
                 width,
                 height,
-                threeProps?.tuniform?.iAudioData?.value,
-                glitchRuntime.getSettings().size
+                threePropsRef.current?.tuniform?.iAudioData?.value,
+                forceGlitch ? (shaderAmpGlitchSize ?? "large") : glitchRuntime.getSettings().size,
+                effectiveGlitchPct
             );
             glitchPassRef.current = pass;
             glitchRuntime.attach(pass);
-            ShaderTransitionPass.precompileShaders(gl, camera, [pass.material]);
+            pass.setIntensity(effectiveGlitchIntensity);
+            if (forceGlitch) {
+                pass.setAutoEnabled(true);
+            }
+            console.log(`[GLITCH][INIT] Created ShaderGlitchPass (${width}x${height}, forceGlitch=${forceGlitch}, pct=${effectiveGlitchPct}%)`);
+            ShaderTransitionPass.precompileShaders(gl, camera, [pass.material], undefined, undefined, "Adaptive48GlitchShader");
         } else {
             glitchPassRef.current.resize(width, height);
         }
-    }, [size.width, size.height, renderScale, threeProps, gl, camera]);
+    }, [size.width, size.height, renderScale, gl, camera]);
+
+    useEffect(() => {
+        const audioTex = threeProps?.tuniform?.iAudioData?.value;
+        if (!audioTex) return;
+        if (glitchPassRef.current) {
+            glitchPassRef.current.material.uniforms.iAudioData.value = audioTex;
+        }
+    }, [threePropsReady]);
 
     useEffect(() => {
         if (customTransitionShader && transitionPassRef.current) {
+            console.log("[TRANSITION][EVENT] Custom transition shader updated");
             transitionPassRef.current.setCustomTransitionShader(customTransitionShader);
-            ShaderTransitionPass.precompileShaders(gl, camera, [transitionPassRef.current.activeMaterial]);
+            ShaderTransitionPass.precompileShaders(gl, camera, [transitionPassRef.current.activeMaterial], undefined, undefined, "CustomTransitionShader");
         }
     }, [customTransitionShader, gl, camera]);
 
@@ -406,51 +474,58 @@ export const AnalyzerMesh = ({
     }, []);
 
     useEffect(() => {
-        if (!nextShaderObject || !threeProps) return;
+        if (!nextShaderObject || !threePropsRef.current) return;
         const nextIdentity = getShaderLoadIdentity(nextShaderObject);
         if (nextIdentity === shaderLoadIdentity || prewarmedRef.current?.identity === nextIdentity) return;
 
         let cancelled = false;
         const timer = setTimeout(async () => {
-            if (cancelled) return;
+            if (cancelled || !threePropsRef.current) return;
             try {
                 let code = nextShaderObject.inlineCode;
                 if (!code) {
                     const edited = await getEditedShader(nextShaderObject.shaderName);
                     code = edited?.inlineCode ?? (await fetchFragmentShader(nextShaderObject.shaderName));
                 }
-                if (cancelled || !code) return;
+                if (cancelled || !code || !threePropsRef.current) return;
 
                 const processed = injectRuntimeWrappers(injectShadertoyDefines(code));
+                const isVR = hasMainVR(processed);
                 const warmMat = new ShaderMaterial({
-                    vertexShader: general_purpose_vertex_shader,
+                    vertexShader: isVR ? VR_VERTEX_SHADER : general_purpose_vertex_shader,
                     fragmentShader: processed,
-                    uniforms: threeProps.tuniform,
+                    uniforms: threePropsRef.current.tuniform,
                     side: DoubleSide,
+                    transparent: false,
+                    depthTest: !isVR,
+                    depthWrite: !isVR,
                 });
-                const ms = await ShaderTransitionPass.precompileShaders(gl, camera, [warmMat]);
+
+                const ms = await ShaderTransitionPass.precompileShaders(
+                    gl,
+                    camera,
+                    [warmMat],
+                    undefined,
+                    () => cancelled,
+                    `prewarm:${nextShaderObject.shaderName}`
+                );
                 if (cancelled) {
                     warmMat.dispose();
                     return;
                 }
                 prewarmedRef.current?.material.dispose();
                 prewarmedRef.current = { identity: nextIdentity, fragmentShader: processed, material: warmMat };
-                logger.renderer.log(
-                    "ShaderTransitionPass",
-                    'Background pre-warmed "%s" in %s ms',
-                    nextShaderObject.shaderName,
-                    ms.toFixed(1)
-                );
+                console.log(`[PREWARM][READY] "${nextShaderObject.shaderName}" ready in ${ms.toFixed(1)}ms`);
             } catch (err) {
-                logger.renderer.warn("ShaderTransitionPass", "Background prewarm skipped: %s", err);
+                console.warn("[PREWARM][SKIP]", err);
             }
-        }, 400);
+        }, 250);
 
         return () => {
             cancelled = true;
             clearTimeout(timer);
         };
-    }, [nextShaderObject, shaderLoadIdentity, Boolean(threeProps), gl, camera]);
+    }, [nextShaderObject, shaderLoadIdentity, threePropsReady, gl, camera]);
 
     useEffect(() => {
         let cancelled = false;
@@ -460,16 +535,17 @@ export const AnalyzerMesh = ({
         };
 
         const resolveSoundCode = async (): Promise<string | undefined> => {
-            const filename = shaderObject.metaData?.soundShader;
+            const currentShader = shaderObjectRef.current;
+            const filename = currentShader.metaData?.soundShader;
             if (!filename) return undefined;
-            if (shaderObject.inlineSound) return shaderObject.inlineSound;
-            const editedShader = await getEditedShader(shaderObject.shaderName);
+            if (currentShader.inlineSound) return currentShader.inlineSound;
+            const editedShader = await getEditedShader(currentShader.shaderName);
             const editedSound = (editedShader as any)?.inlineSound;
             if (editedSound) return editedSound;
             return fetchFragmentShader(filename);
         };
 
-        if (!soundBufferEnabled || !analyser || !shaderObject.metaData?.soundShader) {
+        if (!soundBufferEnabled || !analyser || !shaderObjectRef.current.metaData?.soundShader) {
             disposeEngine();
             return;
         }
@@ -478,7 +554,7 @@ export const AnalyzerMesh = ({
             .then((code) => {
                 if (cancelled || !code) return;
                 disposeEngine();
-                const soundChannels = shaderObject.metaData?.soundChannels;
+                const soundChannels = shaderObjectRef.current.metaData?.soundChannels;
                 const channelResolver: SoundChannelResolver | undefined = soundChannels
                     ? (uniform) => {
                           const snap = soundChannelTexturesRef.current;
@@ -558,73 +634,86 @@ export const AnalyzerMesh = ({
         customVideoUrlsRef.current = [];
     };
 
-    const snapshotOutgoingMaterial = (): boolean => {
+    /**
+     * Captures the final frame of the outgoing shader directly into `rtFrom`
+     * using the already-compiled material—avoiding any live second-shader execution
+     * or snapshot material compilation during transitions.
+     */
+    const captureOutgoingSnapshot = (): string | null => {
         const material = matRef.current;
-        if (!material?.fragmentShader) return false;
-        const clonedMaterial = material.clone();
-        if (clonedMaterial.uniforms.iAmplifiedTime) {
-            clonedMaterial.uniforms.iAmplifiedTime.value = material.uniforms.iAmplifiedTime?.value || 0.1;
+        if (material?.fragmentShader && transitionPassRef.current && !(vrActive || (gl?.xr?.isPresenting ?? false))) {
+            transitionPassRef.current.captureOutgoingFrame(
+                gl,
+                camera,
+                viewportRef.current.width,
+                viewportRef.current.height,
+                material
+            );
+            return loadedShaderName || persistedOutgoingShaderName || "previous";
         }
-        if (clonedMaterial.uniforms.iTime) {
-            clonedMaterial.uniforms.iTime.value = material.uniforms.iTime?.value || 0.1;
+        if (persistedOutgoingIdentity && persistedOutgoingIdentity !== shaderLoadIdentity && transitionPassRef.current?.hasCapturedOutgoingFrame) {
+            return persistedOutgoingShaderName || "previous";
         }
-        if (clonedMaterial.uniforms.iTransitionOpacity) {
-            clonedMaterial.uniforms.iTransitionOpacity.value = 1.0;
-        }
-        if (previousMatRef.current) disposeFadeMaterial(previousMatRef.current);
-        (previousMatRef.current as any) = clonedMaterial;
-        return true;
+        return null;
     };
 
-    const armTransitionPass = () => {
+    const armTransitionPass = (outgoingName: string) => {
+        const currentShader = shaderObjectRef.current;
         const pass = transitionPassRef.current;
-        if (!pass) return;
-        pass.resetTransitionCapture();
-        const sceneEffect = sceneTransitionEffectFor(shaderObject?.transition);
-        let glitchMode = glitchTransitionMode(shaderObject?.transition?.effect);
-        // "Random" transitions can also roll a glitch transition when the user opted in.
+        if (!pass) {
+            console.warn("[TRANSITION][WARN] armTransitionPass skipped: transitionPassRef is null");
+            return;
+        }
+        const sceneEffect = sceneTransitionEffectFor(currentShader?.transition);
+        let glitchMode = glitchTransitionMode(currentShader?.transition?.effect);
         const rollGlitch = () =>
-            glitchRuntime.getSettings().inTransitions && Math.random() < 1 / (BUILTIN_TRANSITION_EFFECTS.length + 1);
+            (forceGlitch || (glitchRuntime.getSettings().inTransitions && effectiveGlitchPct > 0)) &&
+            Math.random() < 1 / (BUILTIN_TRANSITION_EFFECTS.length + 1);
         let chosen: TransitionEffect = TransitionEffect.CustomShader;
+        let source = "customShader";
+
         if (sceneEffect !== undefined) {
             pass.setTransitionType(sceneEffect);
             chosen = sceneEffect;
-        } else if (shaderObject?.transition?.effect === "random") {
+            source = `scene(${currentShader?.transition?.effect})`;
+        } else if (currentShader?.transition?.effect === "random") {
             if (rollGlitch()) {
                 glitchMode = null;
                 chosen = TransitionEffect.FadeSmooth;
                 pass.setTransitionType(chosen);
+                source = "random->glitch";
             } else {
                 chosen = pass.pickRandomTransition();
+                source = "random";
             }
         } else if (!customTransitionShader) {
             if (transitionEffect !== undefined) {
                 pass.setTransitionType(transitionEffect);
                 chosen = transitionEffect;
+                source = "prop";
             } else if (rollGlitch()) {
                 glitchMode = null;
                 chosen = TransitionEffect.FadeSmooth;
                 pass.setTransitionType(chosen);
+                source = "default->glitch";
             } else {
                 chosen = pass.pickRandomTransition();
+                source = "defaultRandom";
             }
         }
         glitchTransitionRef.current = glitchMode;
         glitchPassRef.current?.setExternalEnvelope(null);
         const cfg = TRANSITION_EFFECT_CONFIGS[chosen];
-        logger.renderer.log(
-            "ShaderTransitionPass",
-            "Transition started: %s (%s) | freezeOutgoing=%s | glitch=%s",
-            cfg.name,
-            chosen,
-            cfg.freezeOutgoing,
-            glitchMode === undefined ? "none" : glitchMode === null ? "pool" : glitchMode
+        console.log(
+            `[TRANSITION][START] [${source}] "${outgoingName}" -> "${currentShader.shaderName}" | effect=#${chosen} ${cfg.id} ("${cfg.name}" / ${cfg.category}) | duration=${activeTransitionDurationRef.current.toFixed(2)}s | glitch=${glitchMode === undefined ? "none" : glitchMode === null ? "pool" : `#${glitchMode}`}`
         );
     };
 
     const loadFragmentShader = async () => {
+        const currentThreeProps = threePropsRef.current!;
         releaseLoadResources();
-        const meta = shaderObject.metaData as any;
+        const currentShader = shaderObjectRef.current;
+        const meta = currentShader.metaData as any;
         const fallbackWrap = meta?.textureWrap === "repeat" ? RepeatWrapping : ClampToEdgeWrapping;
         const fallbackFlipY = meta?.textureFlipY !== false;
 
@@ -633,20 +722,20 @@ export const AnalyzerMesh = ({
         video.muted = true;
         (video as any).playsInline = true;
         video.loop = true;
-        const targetSrc = shaderObject.metaData?.video ?? browser.runtime.getURL("media/SpaceTravel1Min.mp4");
+        const targetSrc = currentShader.metaData?.video ?? browser.runtime.getURL("media/SpaceTravel1Min.mp4");
         if (video.getAttribute("src") !== targetSrc && video.src !== targetSrc) {
             video.src = targetSrc;
-            await waitForVideoReady(video);
+            await Promise.race([
+                waitForVideoReady(video),
+                new Promise<void>((r) => setTimeout(r, 250)),
+            ]);
         }
-        try {
-            await video.play();
-        } catch (_e) {
-        }
+        video.play().catch(() => {});
         if (videoFollowTimeRef.current) {
-            seekVideoToTime(video, threeProps!.tuniform.iTime.value);
+            seekVideoToTime(video, currentThreeProps.tuniform.iTime.value);
         }
 
-        const tuniform = threeProps!.tuniform;
+        const tuniform = currentThreeProps.tuniform;
         const vtex = new VideoTexture(video);
         vtex.generateMipmaps = false;
         vtex.minFilter = LinearFilter;
@@ -688,7 +777,7 @@ export const AnalyzerMesh = ({
             loadMainChannelSlot({
                 slot,
                 index,
-                channelSrc: (shaderObject.metaData as any)?.[slot],
+                channelSrc: (currentShader.metaData as any)?.[slot],
                 channelType: meta?.[`${slot}Type`],
                 sampler: meta?.[`${slot}Sampler`],
                 defaultTexturePath: defaultPaths[index],
@@ -705,14 +794,15 @@ export const AnalyzerMesh = ({
         const material = matRef.current as ShaderMaterial;
         const cachedPrewarm = prewarmedRef.current?.identity === shaderLoadIdentity ? prewarmedRef.current : null;
         if (cachedPrewarm) {
+            console.log(`[SHADER][CACHE HIT] Using prewarmed shader for "${currentShader.shaderName}"`);
             consumedPrewarmRef.current?.dispose();
             consumedPrewarmRef.current = cachedPrewarm.material;
             prewarmedRef.current = null;
         }
 
         let editedShaderCode: string | undefined;
-        if (!cachedPrewarm && !shaderObject.inlineCode) {
-            const editedShader = await getEditedShader(shaderObject.shaderName);
+        if (!cachedPrewarm && !currentShader.inlineCode) {
+            const editedShader = await getEditedShader(currentShader.shaderName);
             if (editedShader?.inlineCode) editedShaderCode = editedShader.inlineCode;
         }
 
@@ -720,36 +810,42 @@ export const AnalyzerMesh = ({
             ? cachedPrewarm.fragmentShader
             : injectRuntimeWrappers(
                   injectShadertoyDefines(
-                      shaderObject.inlineCode ?? editedShaderCode ?? (await fetchFragmentShader(shaderObject.shaderName))
+                      currentShader.inlineCode ?? editedShaderCode ?? (await fetchFragmentShader(currentShader.shaderName))
                   )
               );
         const isVRShaderLocal = hasMainVR(processedShader);
         shaderIsVRCalcRef.current = isVRShaderLocal;
         setShaderIsVR(isVRShaderLocal);
 
+        const nextVertexShader = isVRShaderLocal ? VR_VERTEX_SHADER : general_purpose_vertex_shader;
+        if (material.vertexShader !== nextVertexShader) {
+            material.vertexShader = nextVertexShader;
+        }
         material.fragmentShader = processedShader;
+        material.depthTest = !isVRShaderLocal;
+        material.depthWrite = !isVRShaderLocal;
         material.needsUpdate = true;
+
+        persistedOutgoingIdentity = shaderLoadIdentity;
+        persistedOutgoingShaderName = currentShader.shaderName;
     };
 
     const setupMultipassBuffers = async () => {
-        if (!threeProps) return [];
-        const buffersInFade = buffersHandedToFadeRef.current || threeProps.buffers === previousBuffers;
-        buffersHandedToFadeRef.current = false;
-        if (!buffersInFade) {
-            const retired = retiredPassRuntimesRef.current;
-            retiredPassRuntimesRef.current = {
-                buffers: threeProps.buffers,
-                cubemaps: threeProps.cubemaps,
-                volumes: threeProps.volumes,
-            };
-            if (retired) disposeBufferRuntimes(retired.buffers, retired.cubemaps, retired.volumes);
-        }
+        const currentThreeProps = threePropsRef.current;
+        if (!currentThreeProps) return [];
+        const retired = retiredPassRuntimesRef.current;
+        retiredPassRuntimesRef.current = {
+            buffers: currentThreeProps.buffers,
+            cubemaps: currentThreeProps.cubemaps,
+            volumes: currentThreeProps.volumes,
+        };
+        if (retired) disposeBufferRuntimes(retired.buffers, retired.cubemaps, retired.volumes);
 
         const { width, height } = getPassSize(shaderIsVRCalcRef.current);
         const { nextProps, extraPasses, warmupCount } = await buildMultipassSetup({
             gl,
-            threeProps,
-            shaderObject,
+            threeProps: currentThreeProps,
+            shaderObject: shaderObjectRef.current,
             passWidth: width,
             passHeight: height,
             videoElement,
@@ -757,6 +853,7 @@ export const AnalyzerMesh = ({
             followTime: videoFollowTimeRef.current,
         });
         bufferWarmupRef.current = warmupCount;
+        threePropsRef.current = nextProps;
         setThreeProps(nextProps);
         return extraPasses;
     };
@@ -811,7 +908,7 @@ export const AnalyzerMesh = ({
             iVRMode: { type: "i", value: 0 },
         };
 
-        shaderObject.metaData?.customUniforms?.forEach((uniform: ShaderUniform) => {
+        shaderObjectRef.current.metaData?.customUniforms?.forEach((uniform: ShaderUniform) => {
             let value: any = uniform.default;
             switch (uniform.type) {
                 case "int":
@@ -847,10 +944,6 @@ export const AnalyzerMesh = ({
             }
             releaseLoadResources();
             disposeFadeResources();
-            if (previousMatRef.current) {
-                disposeFadeMaterial(previousMatRef.current);
-                (previousMatRef.current as any) = null;
-            }
             const retired = retiredPassRuntimesRef.current;
             retiredPassRuntimesRef.current = null;
             if (retired) disposeBufferRuntimes(retired.buffers, retired.cubemaps, retired.volumes);
@@ -864,11 +957,11 @@ export const AnalyzerMesh = ({
     }, []);
 
     useEffect(() => {
-        if (!shaderObject?.metaData?.customUniforms || !threeProps?.tuniform) return;
+        if (!shaderObject?.metaData?.customUniforms || !threePropsRef.current?.tuniform) return;
         const applySavedValues = (savedValues: Record<string, any> | undefined) => {
-            if (!savedValues) return;
+            if (!savedValues || !threePropsRef.current?.tuniform) return;
             shaderObject.metaData?.customUniforms!.forEach((uniform: ShaderUniform) => {
-                if (savedValues[uniform.name] !== undefined && threeProps.tuniform[uniform.name]) {
+                if (savedValues[uniform.name] !== undefined && threePropsRef.current!.tuniform[uniform.name]) {
                     let value = savedValues[uniform.name];
                     switch (uniform.type) {
                         case "bool":
@@ -884,7 +977,7 @@ export const AnalyzerMesh = ({
                             value = new Vector4(...(Array.isArray(value) ? value : [value, value, value, value]));
                             break;
                     }
-                    threeProps.tuniform[uniform.name].value = value;
+                    threePropsRef.current!.tuniform[uniform.name].value = value;
                 }
             });
         };
@@ -896,10 +989,10 @@ export const AnalyzerMesh = ({
         };
         browser.storage.onChanged.addListener(listener);
         return () => browser.storage.onChanged.removeListener(listener);
-    }, [shaderObject, threeProps]);
+    }, [shaderLoadIdentity, threePropsReady]);
 
     useEffect(() => {
-        if (!threeProps) return;
+        if (!threePropsRef.current) return;
         const key = overlay ? getShaderLoadIdentity(overlay.shader) + "|" + overlay.blendMode : "";
         if (overlay && key === overlayRuntimeRef.current?.key) {
             overlayRuntimeRef.current.material.uniforms.iTransitionOpacity.value = overlay.opacity;
@@ -922,10 +1015,10 @@ export const AnalyzerMesh = ({
                     overlay.shader.inlineCode ??
                     (await getEditedShader(shaderName))?.inlineCode ??
                     (await fetchFragmentShader(shaderName));
-                if (cancelled || !code) return;
+                if (cancelled || !code || !threePropsRef.current) return;
                 const fragmentShader = injectRuntimeWrappers(injectShadertoyDefines(code));
 
-                const tuniform = threeProps.tuniform;
+                const tuniform = threePropsRef.current.tuniform;
                 const uniforms: TUniform = {
                     iAmplifiedTime: tuniform.iAmplifiedTime,
                     iTime: tuniform.iTime,
@@ -1007,9 +1100,6 @@ export const AnalyzerMesh = ({
                 built.channels = channels;
 
                 let compileOk = true;
-                const tmpScene = new Scene();
-                const tmpGeom = new PlaneGeometry(2, 2);
-                tmpScene.add(new Mesh(tmpGeom, material));
                 const dbg: any = (gl as any).debug;
                 const prevOnShaderError = dbg?.onShaderError;
                 if (dbg) {
@@ -1019,10 +1109,9 @@ export const AnalyzerMesh = ({
                     };
                 }
                 try {
-                    gl.compile(tmpScene, camera);
+                    await ShaderTransitionPass.precompileShaders(gl, camera, [material], undefined, () => cancelled, `overlay:${shaderName}`);
                 } finally {
                     if (dbg) dbg.onShaderError = prevOnShaderError;
-                    tmpGeom.dispose();
                 }
                 if (cancelled) return;
                 if (!compileOk) {
@@ -1046,7 +1135,7 @@ export const AnalyzerMesh = ({
             built.channels?.dispose();
             built.material?.dispose();
         };
-    }, [overlay, threeProps]);
+    }, [overlay, threePropsReady]);
 
     useEffect(() => {
         const retired = retiredPassRuntimesRef.current;
@@ -1097,78 +1186,110 @@ export const AnalyzerMesh = ({
     }, [analyser]);
 
     useEffect(() => {
-        if (!threeProps) return;
-        if (loadedShaderIdentity === shaderLoadIdentity && loadedRenderScale === renderScale && loadedVrActive === vrActive) return;
-        if (isPreparingTransition) return;
-        const loadKey = `${shaderLoadIdentity}|${renderScale}|${vrActive}`;
+        if (!threePropsReady || !threePropsRef.current) return;
+        if (loadedShaderIdentity === shaderLoadIdentity && loadedVrActive === vrActive) return;
+        const loadKey = `${shaderLoadIdentity}|${vrActive}`;
         if (loadingIdentityRef.current === loadKey) return;
         loadingIdentityRef.current = loadKey;
 
-        const sceneTransition = shaderObject?.transition;
-        const fadeRequested = sceneTransition ? sceneTransition.effect !== "cut" : shaderFade;
-        if (
-            fadeRequested &&
-            loadedShaderName &&
-            loadedShaderIdentity !== shaderLoadIdentity &&
-            !isTransitioning &&
-            snapshotOutgoingMaterial()
-        ) {
-            activeTransitionDurationRef.current = sceneTransition?.durationSeconds ?? transitionDuration;
-            setPreviousShaderName(loadedShaderName);
-            setIsPreparingTransition(true);
-            setFadeProgress(0.0);
-            setPreviousBuffers(threeProps?.buffers);
-            buffersHandedToFadeRef.current = true;
-            fadeResourcesRef.current = { textures: [], videoElements: [], videoUrls: [], imageUrls: [] };
+        let cancelled = false;
+        const currentShader = shaderObjectRef.current;
+        const sceneTransition = currentShader?.transition;
+        const fadeRequested = forceTransitions
+            ? sceneTransition?.effect !== "cut"
+            : sceneTransition
+            ? sceneTransition.effect !== "cut"
+            : shaderFade;
 
-            (async () => {
-                try {
-                    await loadFragmentShader();
-                    const extraPasses = await setupMultipassBuffers();
-                    await ShaderTransitionPass.precompileShaders(gl, camera, [matRef.current], extraPasses);
-                    consumedPrewarmRef.current?.dispose();
-                    consumedPrewarmRef.current = null;
-                    armTransitionPass();
-                    setFadeProgress(0.0);
-                    setIsTransitioning(true);
-                    setLoadedShaderName(shaderObject.shaderName);
-                    setLoadedShaderIdentity(shaderLoadIdentity);
-                    setLoadedRenderScale(renderScale);
-                    setLoadedVrActive(vrActive);
-                } catch (e) {
-                    loadingIdentityRef.current = null;
-                    logger.renderer.error("AnalyzerMesh", "Shader load failed: %s", e);
-                    setIsTransitioning(true);
-                } finally {
-                    setIsPreparingTransition(false);
-                }
-            })();
-        } else {
-            (async () => {
-                try {
-                    await loadFragmentShader();
-                    await setupMultipassBuffers();
-                    setLoadedShaderName(shaderObject.shaderName);
-                    setLoadedShaderIdentity(shaderLoadIdentity);
-                    setLoadedRenderScale(renderScale);
-                    setLoadedVrActive(vrActive);
-                } catch (e) {
-                    loadingIdentityRef.current = null;
-                    logger.renderer.error("AnalyzerMesh", "Shader load failed: %s", e);
-                }
-            })();
+        const hasOutgoing = Boolean(
+            (loadedShaderName && loadedShaderIdentity !== shaderLoadIdentity) ||
+            (persistedOutgoingIdentity && persistedOutgoingIdentity !== shaderLoadIdentity)
+        );
+        const outgoingName = fadeRequested && hasOutgoing ? captureOutgoingSnapshot() : null;
+        const canFade = Boolean(outgoingName);
+
+        console.log(
+            `[SHADER][LOAD] "${currentShader.shaderName}" | outgoing="${outgoingName || "(initial)"}" | fadeRequested=${fadeRequested} | canFade=${canFade}`
+        );
+
+        if (canFade) {
+            activeTransitionDurationRef.current = sceneTransition?.durationSeconds ?? transitionDuration;
+            setIsPreparingTransition(true);
+            fadeProgressRef.current = 0.0;
+            fadeResourcesRef.current = { textures: [], videoElements: [], videoUrls: [], imageUrls: [] };
         }
+
+        (async () => {
+            try {
+                console.log(`[SHADER][STEP 1/4] Fetching & binding channels: "${currentShader.shaderName}"`);
+                await loadFragmentShader();
+                if (cancelled) {
+                    console.warn(`[SHADER][ABORT] Cancelled after step 1 for "${currentShader.shaderName}"`);
+                    return;
+                }
+
+                console.log(`[SHADER][STEP 2/4] Building multipass buffers: "${currentShader.shaderName}"`);
+                const extraPasses = await setupMultipassBuffers();
+                if (cancelled) {
+                    console.warn(`[SHADER][ABORT] Cancelled after step 2 for "${currentShader.shaderName}"`);
+                    return;
+                }
+
+                console.log(`[SHADER][STEP 3/4] Compiling & polling KHR_parallel: "${currentShader.shaderName}"`);
+                const compileMs = await ShaderTransitionPass.precompileShaders(
+                    gl,
+                    camera,
+                    [matRef.current],
+                    extraPasses,
+                    () => cancelled,
+                    currentShader.shaderName
+                );
+                if (cancelled) {
+                    console.warn(`[SHADER][ABORT] Cancelled after step 3 for "${currentShader.shaderName}"`);
+                    return;
+                }
+
+                consumedPrewarmRef.current?.dispose();
+                consumedPrewarmRef.current = null;
+
+                console.log(
+                    `[SHADER][STEP 4/4] READY: "${currentShader.shaderName}" in ${compileMs.toFixed(1)}ms (passes=${extraPasses.length}) -> ${canFade ? "STARTING TRANSITION" : "IMMEDIATE CUT"}`
+                );
+
+                if (canFade) {
+                    armTransitionPass(outgoingName!);
+                    fadeProgressRef.current = 0.0;
+                    isTransitioningRef.current = true;
+                    setIsTransitioning(true);
+                }
+                setLoadedShaderName(currentShader.shaderName);
+                setLoadedShaderIdentity(shaderLoadIdentity);
+                setLoadedRenderScale(renderScale);
+                setLoadedVrActive(vrActive);
+            } catch (e) {
+                loadingIdentityRef.current = null;
+                console.error(`[SHADER][ERROR] Load failed for "${currentShader.shaderName}":`, e);
+                if (canFade) {
+                    isTransitioningRef.current = true;
+                    setIsTransitioning(true);
+                }
+            } finally {
+                if (canFade) setIsPreparingTransition(false);
+            }
+        })();
+
+        return () => {
+            cancelled = true;
+        };
     }, [
-        threeProps,
-        shaderObject,
+        threePropsReady,
         shaderLoadIdentity,
         loadedShaderName,
         loadedShaderIdentity,
         loadedRenderScale,
         renderScale,
         shaderFade,
-        isTransitioning,
-        isPreparingTransition,
+        forceTransitions,
         vrActive,
         loadedVrActive,
     ]);
@@ -1190,38 +1311,28 @@ export const AnalyzerMesh = ({
     useFrame((_state, delta) => {
         if (!analyser || !canvas || !threeProps) return;
 
+        const transitioning = isTransitioningRef.current;
         const transitionPass = compositeTransition ? transitionPassRef.current : null;
-        const outgoingFrozen = Boolean(
-            isTransitioning && transitionPass?.shouldFreezeOutgoing && transitionPass.hasCapturedOutgoingFrame
-        );
-        const outgoingLive = (isTransitioning || isPreparingTransition) && !outgoingFrozen;
 
-        let currentFadeProgress = fadeProgress;
-        if (isTransitioning) {
+        let currentFadeProgress = fadeProgressRef.current;
+        if (transitioning) {
             const safeDelta = Math.min(delta, 1 / 30);
-            const newFadeProgress = Math.min(fadeProgress + safeDelta / Math.max(0.1, activeTransitionDurationRef.current), 1.0);
-            setFadeProgress(newFadeProgress);
+            const newFadeProgress = Math.min(
+                fadeProgressRef.current + safeDelta / Math.max(0.1, activeTransitionDurationRef.current),
+                1.0
+            );
+            fadeProgressRef.current = newFadeProgress;
             currentFadeProgress = newFadeProgress;
 
             if (threeProps.tuniform?.iTransitionOpacity) {
                 threeProps.tuniform.iTransitionOpacity.value = newFadeProgress;
             }
-            if (previousMatRef.current?.uniforms.iTransitionOpacity) {
-                previousMatRef.current.uniforms.iTransitionOpacity.value = 1.0 - newFadeProgress;
-            }
 
             if (newFadeProgress >= 1.0) {
+                console.log(`[TRANSITION][END] Completed -> "${shaderObjectRef.current.shaderName}"`);
                 glitchTransitionRef.current = undefined;
+                isTransitioningRef.current = false;
                 setIsTransitioning(false);
-                setPreviousShaderName("");
-                if (previousMatRef.current) {
-                    disposeFadeMaterial(previousMatRef.current);
-                    (previousMatRef.current as any) = null;
-                }
-                if (previousBuffers) {
-                    disposeBufferRuntimes(previousBuffers);
-                    setPreviousBuffers(undefined);
-                }
                 disposeFadeResources();
             }
         } else if (threeProps.tuniform?.iTransitionOpacity) {
@@ -1232,10 +1343,21 @@ export const AnalyzerMesh = ({
         analyser.getByteFrequencyData(fbcArray);
 
         const bassEnd = Math.max(1, Math.floor(frequencyBinCount * 0.1));
+        const midEnd = Math.max(bassEnd + 1, Math.floor(frequencyBinCount * 0.45));
+        const highEnd = Math.max(midEnd + 1, Math.floor(frequencyBinCount * 0.85));
+
         let bassSum = 0;
         for (let i = 0; i < bassEnd; i++) bassSum += fbcArray[i];
         const bassAverage = bassSum / bassEnd;
         const normalizedBass = bassAverage / 255.0;
+
+        let midSum = 0;
+        for (let i = bassEnd; i < midEnd; i++) midSum += fbcArray[i];
+        const normalizedMid = midSum / (midEnd - bassEnd) / 255.0;
+
+        let highSum = 0;
+        for (let i = midEnd; i < highEnd; i++) highSum += fbcArray[i];
+        const normalizedHigh = highSum / (highEnd - midEnd) / 255.0;
 
         if (randomizeBeat && bassAverage > 200) {
             beatCounterRef.current++;
@@ -1377,7 +1499,7 @@ export const AnalyzerMesh = ({
         const rate = Math.min(Math.max(min_speed + avg / (speedDivider == 0 ? 0.1 : speedDivider), 0.25), 3.0);
 
         const clockDelta = threeProps.clock.getDelta();
-        const shaderFactor = shaderObject.metaData?.shaderSpeed ?? default_shader_factor;
+        const shaderFactor = shaderObjectRef.current.metaData?.shaderSpeed ?? default_shader_factor;
         const tuniform = threeProps.tuniform;
         if (timeGated) {
             tuniform.iAmplifiedTime.value = 0.0;
@@ -1478,47 +1600,6 @@ export const AnalyzerMesh = ({
         img.data.set(waveformArrayRef.current, bins);
         tuniform.iAudioData.value.needsUpdate = true;
 
-        if (outgoingLive && previousMatRef.current && matRef.current) {
-            const currentUniforms = matRef.current.uniforms;
-            const previousUniforms = previousMatRef.current.uniforms;
-            if (timeGated) {
-                if (previousUniforms.iAmplifiedTime) previousUniforms.iAmplifiedTime.value = 0.0;
-                if (previousUniforms.iTime) previousUniforms.iTime.value = 0.0;
-                if (previousUniforms.iTimeDelta) previousUniforms.iTimeDelta.value = 0.0;
-            } else if (clockPaused) {
-                if (previousUniforms.iTimeDelta) previousUniforms.iTimeDelta.value = 0.0;
-            } else if (trackSynced && trackSample) {
-                if (previousUniforms.iTime && currentUniforms.iTime) previousUniforms.iTime.value = currentUniforms.iTime.value;
-                if (previousUniforms.iTimeDelta && currentUniforms.iTimeDelta)
-                    previousUniforms.iTimeDelta.value = currentUniforms.iTimeDelta.value;
-                if (!trackPaused && previousUniforms.iAmplifiedTime && currentUniforms.iTime) {
-                    previousUniforms.iAmplifiedTime.value = enableIAmplifiedTimeRef.current
-                        ? previousUniforms.iAmplifiedTime.value + clockDelta * rate * shaderFactor
-                        : currentUniforms.iTime.value;
-                }
-            } else {
-                if (previousUniforms.iAmplifiedTime && currentUniforms.iTime) {
-                    previousUniforms.iAmplifiedTime.value = enableIAmplifiedTimeRef.current
-                        ? previousUniforms.iAmplifiedTime.value + clockDelta * rate * shaderFactor
-                        : currentUniforms.iTime.value;
-                }
-                if (previousUniforms.iTime) previousUniforms.iTime.value += clockDelta;
-                if (previousUniforms.iTimeDelta) previousUniforms.iTimeDelta.value = clockDelta;
-            }
-            if (previousUniforms.iDate) previousUniforms.iDate.value = getCurrentDateVector();
-            if (previousUniforms.iFrame && currentUniforms.iFrame) previousUniforms.iFrame.value = currentUniforms.iFrame.value;
-            if (previousUniforms.iAudioData && currentUniforms.iAudioData)
-                previousUniforms.iAudioData.value = currentUniforms.iAudioData.value;
-            if (previousUniforms.iVideo && currentUniforms.iVideo) previousUniforms.iVideo.value = currentUniforms.iVideo.value;
-            if (previousUniforms.iKeyboard && currentUniforms.iKeyboard)
-                previousUniforms.iKeyboard.value = currentUniforms.iKeyboard.value;
-            if (previousUniforms.iGamepad && currentUniforms.iGamepad)
-                previousUniforms.iGamepad.value = currentUniforms.iGamepad.value;
-            if (previousUniforms.iMouse && currentUniforms.iMouse) previousUniforms.iMouse.value = currentUniforms.iMouse.value;
-            if (previousUniforms.iResolution && currentUniforms.iResolution)
-                previousUniforms.iResolution.value = currentUniforms.iResolution.value;
-        }
-
         const videoTex = threeProps.tuniform.iVideo.value as VideoTexture;
         if (videoTex) videoTex.needsUpdate = true;
 
@@ -1561,46 +1642,10 @@ export const AnalyzerMesh = ({
         const autoClearWas = gl.autoClear;
         gl.autoClear = false;
 
-        if (outgoingLive && previousBuffers && previousMatRef.current && threeProps.bufferCamera) {
-            const prevTarget = gl.getRenderTarget();
-            const prevReadTextures = previousBuffers.map((br) => (br ? br.targets[br.readIndex].texture : undefined));
-            for (const br of previousBuffers) {
-                if (!br) continue;
-                const u = br.material.uniforms as TUniform;
-                const meta = br.channelMeta;
-                const samplers = br.channelSamplers || {};
-                const pre = br.preloaded;
-                for (const slot of ["iChannel0", "iChannel1", "iChannel2", "iChannel3"] as const) {
-                    const src = meta[slot];
-                    if (src === "audio") (u[slot] as any).value = tuniform.iAudioData.value;
-                    else if (src === "video") (u[slot] as any).value = tuniform.iVideo.value;
-                    else if (src === "keyboard") (u[slot] as any).value = tuniform.iKeyboard.value;
-                    else if (src === "midi") (u[slot] as any).value = tuniform.iMidi.value;
-                    else {
-                        const m = src?.match(/^buffer(\d+)$/);
-                        const val = m ? prevReadTextures[parseInt(m[1], 10)] : pre?.[slot];
-                        if (val) {
-                            (u[slot] as any).value = val;
-                            if (!(val as any).isCubeTexture) {
-                                const wrap = samplers[slot]?.wrap === "repeat" ? RepeatWrapping : ClampToEdgeWrapping;
-                                (u[slot] as any).value.wrapS = (u[slot] as any).value.wrapT = wrap;
-                            }
-                        }
-                    }
-                }
-                gl.setRenderTarget(br.targets[br.writeIndex]);
-                gl.render(br.scene, threeProps.bufferCamera);
-                const tmp = br.readIndex;
-                br.readIndex = br.writeIndex;
-                br.writeIndex = tmp;
-            }
-            gl.setRenderTarget(prevTarget);
-        }
-
         if ((passBuffers.length > 0 || passCubemaps.length > 0 || passVolumes.length > 0) && threeProps.bufferCamera) {
-            const warmupIterations = bufferWarmupRef.current;
-            if (warmupIterations > 0) bufferWarmupRef.current = 0;
-            const fallbackWrap = (shaderObject.metaData as any)?.textureWrap === "repeat" ? RepeatWrapping : ClampToEdgeWrapping;
+            const warmupIterations = Math.min(bufferWarmupRef.current, 2);
+            if (warmupIterations > 0) bufferWarmupRef.current -= warmupIterations;
+            const fallbackWrap = (shaderObjectRef.current.metaData as any)?.textureWrap === "repeat" ? RepeatWrapping : ClampToEdgeWrapping;
             const prevTarget = gl.getRenderTarget();
 
             const updateChannelResolution = (u: TUniform, slot: string, val: any) => {
@@ -1761,7 +1806,7 @@ export const AnalyzerMesh = ({
                 const finalU = matRef.current.uniforms as TUniform;
                 const fc = threeProps.finalChannels;
                 const fp = threeProps.finalPreloaded || {};
-                const finalMeta = (shaderObject.metaData as any) || {};
+                const finalMeta = (shaderObjectRef.current.metaData as any) || {};
                 for (const slot of ["iChannel0", "iChannel1", "iChannel2", "iChannel3"] as const) {
                     bindChannel(
                         finalU,
@@ -1782,63 +1827,59 @@ export const AnalyzerMesh = ({
         gl.autoClear = autoClearWas;
         if (xrWasEnabled) gl.xr.enabled = true;
 
-        if (outgoingLive && previousBuffers && previousMatRef.current) {
-            const prevU = previousMatRef.current.uniforms as TUniform;
-            previousBuffers.forEach((br, idx) => {
-                if (br && prevU[`iChannel${idx}`]) {
-                    (prevU[`iChannel${idx}`] as any).value = br.targets[br.readIndex].texture;
-                }
-            });
-        }
-
         if (mouseClickFrameRef.current) {
             mouseClickFrameRef.current = false;
         } else if (tuniform.iMouse.value.w > 0) {
             tuniform.iMouse.value.w = -Math.abs(tuniform.iMouse.value.w);
         }
 
-        if (isTransitioning && transitionPass && matRef.current) {
+      if (transitioning && transitionPass && matRef.current) {
             transitionPass.updateOffscreenTargets(
                 gl,
                 camera,
                 viewport.width,
                 viewport.height,
-                outgoingFrozen ? null : previousMatRef.current,
                 matRef.current,
-                currentFadeProgress,
+            
                 tuniform.iTime.value,
                 tuniform.iAudioData.value
             );
         }
 
+        const transitionReady = Boolean(transitioning && transitionPass && transitionPass.isTransitionShaderReady(gl));
         const activeStageMaterial: ShaderMaterial | null =
-            isTransitioning && transitionPass ? transitionPass.activeMaterial : matRef.current;
+            transitionReady && transitionPass ? transitionPass.activeMaterial : matRef.current;
+
         const glitchPass = glitchPassRef.current;
         if (glitchPass) {
-            // Glitch transition: drive the glitch from the transition progress (peaks mid-way).
-            if (isTransitioning && transitionPass && glitchTransitionRef.current !== undefined) {
+            if (forceGlitch) {
+                if (!glitchPass.isAutoEnabled()) glitchPass.setAutoEnabled(true);
+            }
+            if (transitionReady && glitchTransitionRef.current !== undefined) {
                 glitchPass.setExternalEnvelope(Math.sin(Math.PI * currentFadeProgress), glitchTransitionRef.current);
             } else {
                 glitchPass.setExternalEnvelope(null);
             }
         }
-        // Flat mode always presents through the glitch pass (an idle pass is a clean passthrough).
-        // Skipping it while idle showed the main mesh directly, which renders black on this branch.
-        const glitchNeeded = compositeTransition && !!glitchPass;
-        if (glitchNeeded !== glitchLayerShownRef.current) {
-            glitchLayerShownRef.current = glitchNeeded;
-            setGlitchLayerShown(glitchNeeded);
-        }
-        // Keep rendering while the glitch material is still on screen so it never shows a stale frame.
-        if (compositeTransition && glitchPass && activeStageMaterial && (glitchNeeded || glitchLayerShown)) {
+
+        if (compositeTransition && glitchPass && activeStageMaterial && !glitchPass.isIdle()) {
             glitchPass.render(
                 gl,
                 activeStageMaterial,
                 tuniform.iTime.value,
                 tuniform.iAmplifiedTime.value,
                 tuniform.iAudioData.value,
-                normalizedBass
+                {
+                    bass: normalizedBass,
+                    mid: normalizedMid,
+                    high: normalizedHigh,
+                }
             );
+        }
+        const glitchNeeded = compositeTransition && !!glitchPass && glitchPass.isVisuallyActive();
+        if (glitchNeeded !== glitchLayerShownRef.current) {
+            glitchLayerShownRef.current = glitchNeeded;
+            setGlitchLayerShown(glitchNeeded);
         }
 
         if (!timeGated && !clockPaused) {
@@ -1848,63 +1889,32 @@ export const AnalyzerMesh = ({
 
     const xrPresenting = vrActive || (gl?.xr?.isPresenting ?? false);
     const currentMode: "flat" | "vr" | "cinema" = !xrPresenting ? "flat" : shaderIsVR ? "vr" : "cinema";
-    const previousIsVR = !!previousMatRef.current?.fragmentShader?.includes("iVRMode");
-    const previousMode: "flat" | "vr" | "cinema" = !xrPresenting ? "flat" : previousIsVR ? "vr" : "cinema";
-    const transitionComposite = isTransitioning && compositeTransition ? transitionPassRef.current : null;
+    const transitionComposite =
+        isTransitioning && compositeTransition && transitionPassRef.current?.isTransitionShaderReady(gl)
+            ? transitionPassRef.current
+            : null;
     const glitchActive = compositeTransition && glitchLayerShown && !!glitchPassRef.current;
-    const showPreviousMesh = !!previousMatRef.current && (isPreparingTransition || (isTransitioning && !transitionComposite));
     const showCurrentMesh = !isPreparingTransition && !transitionComposite;
-
-    useEffect(() => {
-        if (matRef.current) matRef.current.needsUpdate = true;
-    }, [currentMode]);
 
     return (
         <>
-            {showPreviousMesh && previousMatRef.current && (
-                <mesh
-                    visible
-                    key={previousMode}
-                    frustumCulled={previousMode !== "vr"}
-                    position={previousMode === "cinema" ? [0, 1.6, -3] : [0, 0, 0]}
-                >
-                    {previousMode === "flat" ? (
-                        <planeGeometry attach="geometry" args={[viewport.width, viewport.height, 1, 1]} />
-                    ) : previousMode === "vr" ? (
-                        <planeGeometry attach="geometry" args={[2, 2, 1, 1]} />
-                    ) : (
-                        <planeGeometry attach="geometry" args={[4, 4 / CINEMA_ASPECT, 1, 1]} />
-                    )}
-                    <shaderMaterial
-                        attach="material"
-                        uniforms={previousMatRef.current.uniforms}
-                        vertexShader={previousMode === "vr" ? VR_VERTEX_SHADER : general_purpose_vertex_shader}
-                        fragmentShader={previousMatRef.current.fragmentShader}
-                        side={DoubleSide}
-                        transparent={true}
-                        depthTest={previousMode !== "vr"}
-                        depthWrite={previousMode !== "vr"}
-                        opacity={isTransitioning ? 1.0 - fadeProgress : 1.0}
-                    />
-                </mesh>
-            )}
             {transitionComposite && (
                 <mesh
-                    key={(glitchActive ? glitchPassRef.current!.material : transitionComposite.activeMaterial).uuid}
+                    key={(glitchActive ? glitchPassRef.current!.displayMaterial : transitionComposite.activeMaterial).uuid}
                     visible
                     frustumCulled={false}
                 >
                     <planeGeometry attach="geometry" args={[viewport.width, viewport.height, 1, 1]} />
                     <primitive
-                        object={glitchActive ? glitchPassRef.current!.material : transitionComposite.activeMaterial}
+                        object={glitchActive ? glitchPassRef.current!.displayMaterial : transitionComposite.activeMaterial}
                         attach="material"
                     />
                 </mesh>
             )}
             {glitchActive && !transitionComposite && showCurrentMesh && (
-                <mesh key={glitchPassRef.current!.material.uuid} visible frustumCulled={false}>
+                <mesh key={glitchPassRef.current!.displayMaterial.uuid} visible frustumCulled={false}>
                     <planeGeometry attach="geometry" args={[viewport.width, viewport.height, 1, 1]} />
-                    <primitive object={glitchPassRef.current!.material} attach="material" />
+                    <primitive object={glitchPassRef.current!.displayMaterial} attach="material" />
                 </mesh>
             )}
             <mesh
@@ -1924,10 +1934,9 @@ export const AnalyzerMesh = ({
                     uniforms={threeProps?.tuniform}
                     vertexShader={currentMode === "vr" ? VR_VERTEX_SHADER : general_purpose_vertex_shader}
                     side={DoubleSide}
-                    transparent={isTransitioning}
+                    transparent={false}
                     depthTest={currentMode !== "vr"}
                     depthWrite={currentMode !== "vr"}
-                    opacity={isTransitioning ? fadeProgress : 1.0}
                     ref={matRef}
                 />
             </mesh>
