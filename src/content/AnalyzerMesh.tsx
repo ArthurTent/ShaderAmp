@@ -130,8 +130,8 @@ export const AnalyzerMesh = ({
     vrActive = false,
     overlay = null,
     glitchSceneState = null,
-    forceTransitions = true,
-    forceGlitch = true,
+    forceTransitions = false,
+    forceGlitch = false,
     glitchPercentage = DEFAULT_GLITCH_PERCENTAGE,
 }: CompleteAnalyzerMeshProps) => {
     const fftSize = shaderObject.metaData?.fftSize || DEFAULT_FFT_SIZE;
@@ -1840,7 +1840,7 @@ export const AnalyzerMesh = ({
                 viewport.width,
                 viewport.height,
                 matRef.current,
-            
+                currentFadeProgress,
                 tuniform.iTime.value,
                 tuniform.iAudioData.value
             );

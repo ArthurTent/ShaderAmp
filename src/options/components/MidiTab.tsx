@@ -627,6 +627,7 @@ const JOYSTICK_ACTION_TARGETS: { value: JoystickTarget; label: string }[] = [
     { value: 'nextShader', label: 'Next Shader' },
     { value: 'resetTime', label: 'Reset Time' },
     { value: 'randomizeBeat', label: 'Toggle Beat Randomize' },
+    { value: 'toggleShaderFade', label: 'Toggle Shader Fade' },
     { value: 'speedDivider', label: 'Speed Divider (axis/knob)' },
     { value: 'volumeAmplifier', label: 'Volume Amplifier (axis/knob)' },
     { value: 'fftInject', label: 'Inject into FFT' },
