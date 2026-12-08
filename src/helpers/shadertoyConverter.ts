@@ -7,6 +7,7 @@
 
 import { mapShadertoyTexture, isShadertoyMediaPath, isVolumeTextureHash } from './shadertoyAssetMapping';
 import { downloadShaderAssets, isShadertoyExternalAsset } from './shadertoyAssetDownloader';
+import { resolveShadertoyAiDisclosure, resolveShadertoyLicense } from './shadertoyLicense';
 
 // ShaderAmp uniform header template - base uniforms without iChannel declarations
 const SHADERAMP_UNIFORMS_BASE = `uniform float iAmplifiedTime;
@@ -148,6 +149,41 @@ export interface ShadertoyRenderPass {
     type: string; // "image", "buffer", "common", "sound", "cubemap", "volume"
 }
 
+const isBufferPass = (rp: ShadertoyRenderPass): boolean => {
+    const t = rp.type || "";
+    if (t === "buffer" || t === "buf") return true;
+    if (t === "image" || t === "img" || t === "common" || t === "cubemap" || t === "volume" || t === "sound") return false;
+    return /Buf(?:fer)?\s*[A-D]/i.test(rp.name || "");
+};
+
+/**
+ * Newer Shadertoy exports reference buffer passes as `type: "texture"` with a
+ * `/media/previz/bufferNN.png` filepath instead of `type: "buffer"`. Rewrite those
+ * inputs to `type: "buffer"` so every pass (image, buffers, cubemap, sound) resolves
+ * them to render targets instead of trying to load the placeholder image.
+ * Returns shallow copies; the caller's object is not mutated.
+ */
+export function normalizeBufferInputs(passes: ShadertoyRenderPass[]): ShadertoyRenderPass[] {
+    const bufferOutputIds = new Set<string>();
+    for (const rp of passes) {
+        if (!isBufferPass(rp)) continue;
+        for (const out of rp.outputs || []) if (out.id) bufferOutputIds.add(out.id);
+    }
+    return passes.map((rp) => {
+        if (!rp.inputs?.length) return rp;
+        let changed = false;
+        const inputs = rp.inputs.map((inp) => {
+            if (inp.type === "buffer") return inp;
+            const byId = !!inp.id && bufferOutputIds.has(inp.id);
+            const byPath = inp.type === "texture" && /\/media\/previz\/buffer\d+\.png$/.test(inp.filepath || "");
+            if (!byId && !byPath) return inp;
+            changed = true;
+            return { ...inp, type: "buffer" };
+        });
+        return changed ? { ...rp, inputs } : rp;
+    });
+}
+
 export interface ShadertoyInfo {
     id: string;
     date: string;
@@ -163,6 +199,10 @@ export interface ShadertoyInfo {
     hasliked: number;
     parentid: string;
     parentname: string;
+    /** Numeric license code (see shadertoyLicense.ts), e.g. "74" */
+    license?: string | number;
+    /** 0 = No AI, 1 = AI assisted, 2 = Mostly AI */
+    ai_disclosure?: string | number;
 }
 
 export interface ShadertoyShader {
@@ -185,6 +225,8 @@ export interface ShaderAmpMeta {
     url: string;
     license: string;
     licenseURL?: string;
+    licenseId?: string;
+    aiDisclosure?: string;
     shaderSpeed: number;
     description?: string;
     tab?: string[];
@@ -836,6 +878,16 @@ function createMainMeta(
         license: `Please check the original shader license at https://www.shadertoy.com/view/${shaderInfo.id}`,
         shaderSpeed: 0.4,
     };
+
+    // License / AI disclosure declared on Shadertoy (informational, set by the author)
+    const license = resolveShadertoyLicense(shaderInfo.license);
+    if (license) {
+        meta.license = license.label;
+        meta.licenseId = license.id;
+        if (license.url) meta.licenseURL = license.url;
+    }
+    const aiDisclosure = resolveShadertoyAiDisclosure(shaderInfo.ai_disclosure);
+    if (aiDisclosure) meta.aiDisclosure = aiDisclosure;
     
     // Add description if present
     if (shaderInfo.description) {
@@ -960,7 +1012,7 @@ export async function convertShadertoyShader(
         const shaderName = shaderInfo.name || "UnnamedShader";
         const username = shaderInfo.username || "Unknown";
         
-        const passes = shader.renderpass || [];
+        const passes = normalizeBufferInputs(shader.renderpass || []);
         if (passes.length === 0) {
             return {
                 mainShader: null as any,

@@ -215,7 +215,6 @@ function extractShaderFromPage(): any {
                         const rawType = passInfo.type || '';
                         const normType = normalizeType(rawType);
                         const passName = passInfo.name || pass.mPassName || '';
-                        logger.content.log('SA-page', 'pass name: %s, rawType: %s, normType: %s', passName, rawType, normType);
                         return {
                             inputs: passInfo.inputs || [],
                             outputs: passInfo.outputs || [],
@@ -232,7 +231,10 @@ function extractShaderFromPage(): any {
                             id: info.id || '',
                             name: info.name || 'Unnamed Shader',
                             username: info.username || 'Unknown',
-                            description: info.description || ''
+                            description: info.description || '',
+                            tags: info.tags || [],
+                            license: info.license,
+                            ai_disclosure: info.ai_disclosure
                         },
                         renderpass: renderpass
                     };

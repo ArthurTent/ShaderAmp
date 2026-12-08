@@ -48,6 +48,10 @@ type ShaderMetaData = {
     url: string;
     license: string;
     licenseURL?: string;
+    // Shadertoy imports: license identifier (e.g. "CC-BY-NC-SA-4.0") and AI disclosure
+    // ("No AI" | "AI assisted" | "Mostly AI"), as declared by the author on shadertoy.com
+    licenseId?: string;
+    aiDisclosure?: string;
 
     // Shader properties
     shaderSpeed: number;

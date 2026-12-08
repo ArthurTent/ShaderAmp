@@ -22,6 +22,7 @@ jest.mock('webextension-polyfill', () => ({
 
 import {
     convertShadertoyShader,
+    normalizeBufferInputs,
     needsSaturateInjection,
     ShadertoyShader,
 } from './shadertoyConverter';
@@ -514,5 +515,82 @@ describe('convertShadertoyShader volume render passes', () => {
         expect(meta.volumePasses[0].iChannel0Type).toBe('volume');
         expect(meta.iChannel0).toBe('volumeA');
         expect(meta.iChannel0Type).toBe('volume');
+    });
+});
+
+describe('previz buffer inputs (newer Shadertoy export format)', () => {
+    // Newer exports reference buffer passes as type "texture" + /media/previz/bufferNN.png
+    // instead of type "buffer"; those must bind to render targets, not image files.
+    const sampler = { filter: 'nearest', wrap: 'clamp', vflip: 'true', srgb: 'false', internal: 'byte' } as any;
+    const shader: ShadertoyShader = {
+        ver: '0.1',
+        info: { id: 'tEsT01', name: 'PrevizTest', username: 'tester', description: '', tags: [] } as any,
+        renderpass: [
+            { type: 'image', name: 'Image', description: '', outputs: [{ id: 'img', channel: 0 } as any],
+              inputs: [{ id: 'cubeOut', channel: 0, type: 'cubemap', filepath: '/media/previz/cubemap00.png', sampler } as any],
+              code: 'void mainImage(out vec4 c, in vec2 f){ c = texture(iChannel0, vec3(f, 1.0)); }' },
+            { type: 'buffer', name: 'Buffer A', description: '', outputs: [{ id: 'bufA', channel: 0 } as any], inputs: [],
+              code: 'void mainImage(out vec4 c, in vec2 f){ c = vec4(1.0); }' },
+            { type: 'buffer', name: 'Buffer B', description: '', outputs: [{ id: 'bufB', channel: 0 } as any],
+              inputs: [{ id: 'bufA', channel: 0, type: 'texture', filepath: '/media/previz/buffer00.png', sampler } as any],
+              code: 'void mainImage(out vec4 c, in vec2 f){ c = texture(iChannel0, f); }' },
+            { type: 'cubemap', name: 'Cube A', description: '', outputs: [{ id: 'cubeOut', channel: 0 } as any],
+              inputs: [
+                  { id: 'bufA', channel: 0, type: 'texture', filepath: '/media/previz/buffer00.png', sampler } as any,
+                  { id: 'bufB', channel: 1, type: 'texture', filepath: '/media/previz/buffer01.png', sampler } as any,
+              ],
+              code: 'void mainCubemap(out vec4 c, in vec2 f, in vec3 o, in vec3 d){ c = texture(iChannel0, f) + texture(iChannel1, f); }' },
+        ],
+    };
+
+    beforeEach(() => {
+        jest.spyOn(console, 'log').mockImplementation(() => {});
+        jest.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    it('rewrites texture inputs that point at buffer outputs to buffer inputs without mutating the source', () => {
+        const out = normalizeBufferInputs(shader.renderpass);
+        expect(out[2].inputs[0].type).toBe('buffer');
+        expect(out[3].inputs.map(i => i.type)).toEqual(['buffer', 'buffer']);
+        expect(out[0].inputs[0].type).toBe('cubemap');
+        expect(shader.renderpass[3].inputs[0].type).toBe('texture');
+    });
+
+    it('binds cubemap and buffer passes to render targets, leaving no previz paths', async () => {
+        const result = await convertShadertoyShader(shader);
+        expect(result.success).toBe(true);
+        const meta: any = result.mainShader.meta;
+        expect(meta.cubemapPasses[0].iChannel0).toBe('buffer0');
+        expect(meta.cubemapPasses[0].iChannel1).toBe('buffer1');
+        expect(meta.buffers.find((b: any) => b.output === 1).iChannel0).toBe('buffer0');
+        expect(JSON.stringify(result)).not.toMatch(/media\/previz\/buffer/);
+    });
+});
+
+describe('Shadertoy license / AI disclosure metadata', () => {
+    const base = (info: any): ShadertoyShader => ({
+        ver: '0.1',
+        info: { id: 'lic001', name: 'Lic', username: 'u', description: '', tags: [], ...info },
+        renderpass: [{ type: 'image', name: 'Image', description: '', inputs: [], outputs: [],
+            code: 'void mainImage(out vec4 c, in vec2 f){ c = vec4(1.0); }' }],
+    } as any);
+
+    beforeEach(() => { jest.spyOn(console, 'log').mockImplementation(() => {}); });
+    afterEach(() => jest.restoreAllMocks());
+
+    it('stores the declared license and AI disclosure in the main meta', async () => {
+        const meta: any = (await convertShadertoyShader(base({ license: '74', ai_disclosure: '1' }))).mainShader.meta;
+        expect(meta.licenseId).toBe('CC-BY-NC-SA-4.0');
+        expect(meta.license).toContain('CC-BY-NC-SA-4.0');
+        expect(meta.licenseURL).toBe('https://spdx.org/licenses/CC-BY-NC-SA-4.0.html');
+        expect(meta.aiDisclosure).toBe('AI assisted');
+    });
+
+    it('keeps the generic license note when Shadertoy provides no code', async () => {
+        const meta: any = (await convertShadertoyShader(base({}))).mainShader.meta;
+        expect(meta.licenseId).toBeUndefined();
+        expect(meta.aiDisclosure).toBeUndefined();
+        expect(meta.license).toMatch(/check the original shader license/);
     });
 });

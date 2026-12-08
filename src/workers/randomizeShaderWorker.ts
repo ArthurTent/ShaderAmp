@@ -2,6 +2,7 @@ import { ClassTimer } from "@src/helpers/timer";
 import WorkerState from "./workerState";
 import { VisualizerController } from "./visualizerController";
 import type { ShaderOptions, ShaderOption, ShaderObject } from "@src/helpers/types";
+import { importedShaderToShaderObject } from "@src/helpers/importedShader";
 import { setStorage } from "@src/storage/storage";
 import { STATE_CURRENT_SHADER, STATE_SHADERINDEX } from "@src/storage/storageConstants";
 
@@ -56,17 +57,7 @@ export class RandomizeShaderContoller {
                 if (shaderOption.isHidden) {
                     return;
                 }
-                const inlineBuffers: { [filename: string]: string } = {};
-                for (const buffer of imp.bufferShaders || []) {
-                    inlineBuffers[buffer.filename] = buffer.code;
-                }
-                const meta = { ...imp.mainShader.meta, previewImage: imp.previewImage } as any;
-                const shaderObject: ShaderObject = {
-                    shaderName: imp.mainShader.filename,
-                    metaData: meta,
-                    inlineCode: imp.mainShader.code,
-                    inlineBuffers: Object.keys(inlineBuffers).length > 0 ? inlineBuffers : undefined
-                };
+                const shaderObject: ShaderObject = importedShaderToShaderObject(imp, { withPreviewImage: true });
                 pool.push(shaderObject);
             }
         });

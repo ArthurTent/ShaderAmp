@@ -7,6 +7,7 @@ export type SceneCredit = {
     modifiedBy?: string;
     url?: string;
     license?: string;
+    aiDisclosure?: string;
 };
 
 // Collect one credit per shaderRef, in node order, from a scene's nodes.
@@ -29,6 +30,7 @@ export function collectSceneCredits(
             modifiedBy: meta?.modifiedBy,
             url: meta?.url,
             license: meta?.license,
+            aiDisclosure: meta?.aiDisclosure,
         });
     }
     return credits;
@@ -46,6 +48,7 @@ export function formatCredits(credits: SceneCredit[]): string {
         const lines = [header];
         if (c.url) lines.push(c.url);
         if (c.license) lines.push(`License: ${c.license}`);
+        if (c.aiDisclosure) lines.push(`AI use: ${c.aiDisclosure}`);
         return lines.join('\n');
     }).join('\n\n');
 }
