@@ -1762,10 +1762,13 @@ export const AnalyzerMesh = ({
                 }
             };
 
+            // Shadertoy order: Buffer A..D, then Cube A, then Image. Buffers see the cubemap
+            // from the previous frame; the cubemap sees this frame's buffer outputs.
+            // (Progressive decoders, e.g. sc2yzK / scSyWy, copy buffer data into the
+            // cubemap on the same iFrame the buffer writes it.)
             const stepBufferPasses = () => {
                 const bufReads = passBuffers.map((br) => (br ? br.targets[br.readIndex].texture : undefined));
                 renderVolumePasses(bufReads, snapshotCubeReads());
-                renderCubemapPasses(bufReads, snapshotCubeReads());
                 const cubeReads = snapshotCubeReads();
 
                 for (const br of passBuffers) {
@@ -1789,7 +1792,10 @@ export const AnalyzerMesh = ({
                     br.readIndex = br.writeIndex;
                     br.writeIndex = tmp;
                 }
-                return cubeReads;
+
+                const freshBufReads = passBuffers.map((br) => (br ? br.targets[br.readIndex].texture : undefined));
+                renderCubemapPasses(freshBufReads, snapshotCubeReads());
+                return snapshotCubeReads();
             };
 
             for (let w = 0; w < warmupIterations; w++) {
