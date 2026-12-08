@@ -621,9 +621,9 @@ export class ShaderProgram {
         const prevAutoClear = renderer.autoClear;
         renderer.autoClear = false; // buffers must not be cleared (shaders rely on old contents)
 
-        // Same order as the extension: volume -> cubemap -> buffers. Buffers and
-        // cube passes read the snapshot taken before this iteration (previous
-        // frame); volume reads update in place so later passes see new data.
+        // Same order as the extension (and Shadertoy): volume -> buffers -> cubemap.
+        // Buffers read the cubemap from the previous frame; cubemap passes read this
+        // iteration's buffer outputs; volume reads update in place.
         const iterations = 1 + this.warmup;
         this.warmup = 0;
         for (let iter = 0; iter < iterations; iter++) {
@@ -644,8 +644,19 @@ export class ShaderProgram {
                 v.writeIndex = t;
                 vol[v.letter] = v.targets[v.readIndex].texture;
             }
+            const reads: PassReads = { buffers, cube: preCube, vol };
+            for (const r of runtimes) {
+                if (!r) continue;
+                this.bindChannels(r.uniforms, r.bindings, reads);
+                renderer.setRenderTarget(r.targets[r.writeIndex]);
+                renderer.render(r.scene, camera);
+                const tmp = r.readIndex;
+                r.readIndex = r.writeIndex;
+                r.writeIndex = tmp;
+            }
+            const freshBuffers = this.snapshotBuffers();
             for (const c of this.cubes) {
-                this.bindChannels(c.uniforms, c.bindings, { buffers, cube: preCube, vol });
+                this.bindChannels(c.uniforms, c.bindings, { buffers: freshBuffers, cube: preCube, vol });
                 const target = c.targets[c.writeIndex];
                 for (let face = 0; face < 6; face++) {
                     c.uniforms.iCubeFace.value = face;
@@ -656,16 +667,6 @@ export class ShaderProgram {
                 const t = c.readIndex;
                 c.readIndex = c.writeIndex;
                 c.writeIndex = t;
-            }
-            const reads: PassReads = { buffers, cube: this.snapshotCubes(), vol };
-            for (const r of runtimes) {
-                if (!r) continue;
-                this.bindChannels(r.uniforms, r.bindings, reads);
-                renderer.setRenderTarget(r.targets[r.writeIndex]);
-                renderer.render(r.scene, camera);
-                const tmp = r.readIndex;
-                r.readIndex = r.writeIndex;
-                r.writeIndex = tmp;
             }
         }
         // Main pass (and the sound pass) bind this frame's outputs (post-swap read textures).
