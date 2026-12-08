@@ -42,9 +42,13 @@ function needsSaturate(code: string): boolean {
     return !defined;
 }
 
+// three.js only sets float/int precision; GLSL ES 3.00 defaults sampler2D/samplerCube to lowp,
+// which some drivers (Mesa radeonsi) evaluate as fp16. Shadertoy uses highp samplers.
+const HIGHP_SAMPLERS = 'precision highp sampler2D;\nprecision highp samplerCube;\n';
+
 export function injectShadertoyDefines(code: string): string {
     if (!code) return code;
-    let out = code;
+    let out = HIGHP_SAMPLERS + code;
     if (needsSaturate(out)) out = SATURATE_DEFINE + out;
     if (!/#define\s+HW_PERFORMANCE\b/.test(out)) out = '#define HW_PERFORMANCE 1\n' + out;
     return out;
