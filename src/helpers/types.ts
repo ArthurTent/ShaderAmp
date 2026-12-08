@@ -270,6 +270,7 @@ type JoystickTarget =
     | 'nextShader'
     | 'resetTime'
     | 'randomizeBeat'
+    | 'toggleShaderFade'
     | 'speedDivider'
     | 'volumeAmplifier'
     | 'fftInject'

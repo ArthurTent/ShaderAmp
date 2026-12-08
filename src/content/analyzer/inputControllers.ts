@@ -147,6 +147,13 @@ export function processJoystickEvent(ctx: JoystickDispatchContext) {
                     browser.storage.local.set({ "settings.randomizeBeat": !r["settings.randomizeBeat"] });
                 });
             }
+        } else if (target === "toggleShaderFade") {
+            if (shouldTrigger) {
+                const { key, defaultVal } = TOGGLE_STORAGE_MAP[target];
+                browser.storage.local.get(key).then((r) => {
+                    browser.storage.local.set({ [key]: !(r[key] ?? defaultVal ?? false) });
+                });
+            }
         } else if (target === "speedDivider") {
             browser.storage.local.set({ "settings.speedDivider": Math.round(mapped) });
         } else if (target === "volumeAmplifier") {
