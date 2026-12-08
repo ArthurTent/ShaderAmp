@@ -4,6 +4,7 @@ import { getStorage } from "@src/storage/storage";
 import { STATE_IMPORTED_SHADERS } from "@src/storage/storageConstants";
 import { getStorageQuotaDB } from "@src/storage/shaderDB";
 import type { ImportedShader, ImportedShadersStorage } from "@src/helpers/types";
+import { importedShaderToShaderObject } from "@src/helpers/importedShader";
 
 interface ImportedShadersTabProps {
     onShaderLoaded?: () => void;
@@ -116,18 +117,7 @@ export default function ImportedShadersTab({ onShaderLoaded, onEditTabs, onShade
     // Load a shader (set as current)
     const handleLoadShader = async (shader: ImportedShader) => {
         try {
-            // Build inline buffers map
-            const inlineBuffers: { [filename: string]: string } = {};
-            for (const buffer of shader.bufferShaders || []) {
-                inlineBuffers[buffer.filename] = buffer.code;
-            }
-
-            const shaderObject = {
-                shaderName: shader.mainShader.filename,
-                metaData: shader.mainShader.meta,
-                inlineCode: shader.mainShader.code,
-                inlineBuffers: Object.keys(inlineBuffers).length > 0 ? inlineBuffers : undefined
-            };
+            const shaderObject = importedShaderToShaderObject(shader);
 
             // Store as current shader
             await browser.storage.local.set({ 'state.currentshader': shaderObject });

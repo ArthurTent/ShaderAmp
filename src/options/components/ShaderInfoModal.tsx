@@ -1,4 +1,4 @@
-import { DocumentTextIcon, LinkIcon, PencilIcon, UserIcon, XMarkIcon, AdjustmentsHorizontalIcon, CodeBracketIcon, MusicalNoteIcon } from "@heroicons/react/24/outline";
+import { DocumentTextIcon, LinkIcon, PencilIcon, UserIcon, XMarkIcon, AdjustmentsHorizontalIcon, CodeBracketIcon, MusicalNoteIcon, SparklesIcon } from "@heroicons/react/24/outline";
 import React, { useEffect, useRef, useState } from "react";
 import browser from "webextension-polyfill";
 import { useChromeStorageLocal } from '@eamonwoortman/use-chrome-storage';
@@ -324,7 +324,7 @@ export default function ShaderInfoModal({ shaderObject, showModal, setShowModal,
                       </div>
                     )}
 
-                    {((shaderObject as any).isImported || shaderObject.metaData?.modifiedBy === "ShaderAmp Converter") ? (
+                    {((shaderObject as any).isImported || shaderObject.metaData?.modifiedBy === "ShaderAmp Converter") && !shaderObject.metaData?.licenseId ? (
                       <div className="flex">
                         <DocumentTextIcon className="flex-none w-4 h-4 text-indigo-500 mr-1"/>
                         <p className="flex-none w-20 text-xs font-bold text-gray-700 dark:text-gray-400">
@@ -347,7 +347,16 @@ export default function ShaderInfoModal({ shaderObject, showModal, setShowModal,
                       </div>
                     ) : null}
 
-                    
+                    {shaderObject.metaData?.aiDisclosure && (
+                      <div className="flex">
+                        <SparklesIcon className="flex-none w-4 h-4 text-indigo-500 mr-1"/>
+                        <p className="flex-none w-20 text-xs font-bold text-gray-700 dark:text-gray-400">
+                          AI use
+                        </p>
+                        <span className="text-xs text-gray-700 dark:text-gray-400">{shaderObject.metaData.aiDisclosure}</span>
+                      </div>
+                    )}
+
                     {shaderObject.metaData?.description && (
                       <div className="mt-4">
                         <h6 className="text-xs font-bold uppercase tracking-wide text-gray-700 dark:text-gray-400 mb-1">

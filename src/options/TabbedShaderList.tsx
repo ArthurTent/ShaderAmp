@@ -4,6 +4,7 @@ import ImportedShadersTab from './ImportedShadersTab';
 import ShaderInfoModal from "./components/ShaderInfoModal";
 import type { ShaderCatalog, ShaderOptions, ShaderObject, ImportedShader } from "@src/helpers/types";
 import type { CustomShader } from "@src/helpers/shaderStorage";
+import { importedShaderToShaderObject } from "@src/helpers/importedShader";
 import { getShaderLoadIdentity } from "@src/helpers/shaderActions";
 import { hasMainVR } from "@src/helpers/vrShader";
 import { isOverlayShader } from "@src/helpers/overlayShaders";
@@ -199,16 +200,8 @@ export default function TabbedShaderList({
         const allCandidates: (ShaderObject & { isImported?: boolean; importedId?: string; isEdited?: boolean; isCustom?: boolean; customId?: string })[] = [
             ...shaderCatalog.shaders.map(s => ({ ...s, isImported: false })),
             ...importedShaders.map(imp => {
-                const inlineBuffers: { [filename: string]: string } = {};
-                for (const buffer of imp.bufferShaders || []) {
-                    inlineBuffers[buffer.filename] = buffer.code;
-                }
-                const meta = { ...imp.mainShader.meta, previewImage: imp.previewImage } as any;
                 return {
-                    shaderName: imp.mainShader.filename,
-                    metaData: meta,
-                    inlineCode: imp.mainShader.code,
-                    inlineBuffers: Object.keys(inlineBuffers).length > 0 ? inlineBuffers : undefined,
+                    ...importedShaderToShaderObject(imp, { withPreviewImage: true }),
                     isImported: true,
                     importedId: imp.id
                 };
@@ -317,6 +310,7 @@ export default function TabbedShaderList({
                         metaData: editedShader.metaData,
                         inlineCode: editedShader.inlineCode,
                         inlineBuffers: editedShader.inlineBuffers,
+                        inlineSound: editedShader.inlineSound,
                         importedId: selected.importedId,
                         isEdited: true
                     };
@@ -326,15 +320,8 @@ export default function TabbedShaderList({
                 // Load original imported shader
                 const imp = importedShaders.find(s => s.id === selected.importedId);
                 if (imp) {
-                    const inlineBuffers: { [filename: string]: string } = {};
-                    for (const buffer of imp.bufferShaders || []) {
-                        inlineBuffers[buffer.filename] = buffer.code;
-                    }
                     const shaderObject = {
-                        shaderName: imp.mainShader.filename,
-                        metaData: imp.mainShader.meta,
-                        inlineCode: imp.mainShader.code,
-                        inlineBuffers: Object.keys(inlineBuffers).length > 0 ? inlineBuffers : undefined,
+                        ...importedShaderToShaderObject(imp),
                         importedId: selected.importedId
                     };
                     await browser.storage.local.set({ 'state.currentshader': shaderObject });
@@ -347,6 +334,7 @@ export default function TabbedShaderList({
                 metaData: selected.metaData,
                 inlineCode: selected.inlineCode,
                 inlineBuffers: selected.inlineBuffers,
+                inlineSound: selected.inlineSound,
                 customId: selected.customId
             };
             await browser.storage.local.set({ 'state.currentshader': shaderObject });
@@ -498,19 +486,8 @@ export default function TabbedShaderList({
             return;
         }
 
-        // Build inline buffers map from original
-        const inlineBuffers: { [filename: string]: string } = {};
-        for (const buffer of shader.bufferShaders || []) {
-            inlineBuffers[buffer.filename] = buffer.code;
-        }
-
         // Create a ShaderObject from the ImportedShader
-        const shaderObject: ShaderObject = {
-            shaderName: shader.mainShader.filename,
-            metaData: shader.mainShader.meta,
-            inlineCode: shader.mainShader.code,
-            inlineBuffers: Object.keys(inlineBuffers).length > 0 ? inlineBuffers : undefined
-        };
+        const shaderObject: ShaderObject = importedShaderToShaderObject(shader);
 
         onShaderEdit(shaderObject, { importId: shader.id });
     };
@@ -658,7 +635,8 @@ export default function TabbedShaderList({
                                 shaderName: shader.shaderName,
                                 metaData: shader.metaData,
                                 inlineCode: shader.inlineCode,
-                                inlineBuffers: shader.inlineBuffers
+                                inlineBuffers: shader.inlineBuffers,
+                                inlineSound: shader.inlineSound
                             };
                             await browser.storage.local.set({ 'state.currentshader': shaderObject });
                         }}
