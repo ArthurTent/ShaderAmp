@@ -63,6 +63,12 @@ export function stripGlslComments(code: string): string {
     return code.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, "");
 }
 
+// three.js only sets float/int precision. GLSL ES 3.00 defaults sampler2D/samplerCube to lowp,
+// and drivers that honour it (e.g. Mesa radeonsi evaluates lowp/mediump as fp16) round every
+// texture read to ~11 bits. Shadertoy uses highp samplers; shaders that store integer data in
+// buffers (e.g. 24-bit words in Ncjczd) decode to noise without this.
+export const HIGHP_SAMPLERS = "precision highp sampler2D;\nprecision highp samplerCube;";
+
 export function injectShadertoyDefines(code: string): string {
     if (!code) return code;
     let out = injectGamepadUniform(code);
@@ -77,6 +83,7 @@ export function injectShadertoyDefines(code: string): string {
         // but not for offscreen targets; #ifndef avoids a macro-redefinition compile error on screen.
         defines.push("#ifndef saturate\n#define saturate(a) clamp(a, 0.0, 1.0)\n#endif");
     }
+    defines.push(HIGHP_SAMPLERS);
     if (defines.length > 0) {
         const header = defines.join("\n") + "\n";
         if (/^\s*#version\b[^\n]*\n/.test(out)) {
