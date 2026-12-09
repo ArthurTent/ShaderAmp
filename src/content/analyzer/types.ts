@@ -57,6 +57,8 @@ export type AnalyzerMeshProps = {
     transitionEffect?: TransitionEffect;
     transitionDuration?: number;
     customTransitionShader?: string;
+    /** TransitionEffect ids the random transition may pick (SETTINGS_TRANSITION_POOL); null = all. */
+    transitionPool?: number[] | null;
     renderScale?: number;
     soundBufferEnabled?: boolean;
     applyShaderAmpGlitchLayer?: boolean;
