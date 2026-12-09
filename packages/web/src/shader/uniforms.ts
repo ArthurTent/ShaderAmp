@@ -16,6 +16,7 @@ import {
 } from '../constants';
 import type { ShaderUniform } from '../types';
 import { createKeyboardState } from '../input/keyboardTexture';
+import { createGamepadUniformValue } from '../input/gamepadUniform';
 
 export type SharedUniforms = { [key: string]: IUniform };
 export type PassUniforms = { [key: string]: IUniform };
@@ -26,9 +27,18 @@ const blackDataTexture = (width: number, height: number) => {
     return tex;
 };
 
+/**
+ * Shadertoy/extension layout: `bins` x 2, row 0 = spectrum, row 1 = waveform
+ * (extension: AnalyzerMesh.tsx, `frequencyBinCount x 2`).
+ */
+export function createAudioTexture(bins: number): DataTexture {
+    const tex = new DataTexture(new Uint8Array(bins * 2), bins, 2, RedFormat);
+    tex.needsUpdate = true;
+    return tex;
+}
+
 export function createSharedUniforms(sampleRate: number): SharedUniforms {
-    const audioData = new DataTexture(new Uint8Array(FFT_TEXTURE_WIDTH), FFT_TEXTURE_WIDTH, 1, RedFormat);
-    audioData.needsUpdate = true;
+    const audioData = createAudioTexture(FFT_TEXTURE_WIDTH);
     // Float texture: rows 3/4 hold key press/release times in seconds
     const keyboard = new DataTexture(
         createKeyboardState().data,
@@ -56,6 +66,7 @@ export function createSharedUniforms(sampleRate: number): SharedUniforms {
         iMidi: { value: blackDataTexture(128, 4) },
         iJoystick: { value: blackDataTexture(32, 4) },
         iVRMode: { value: 0 },
+        iGamepad: { value: createGamepadUniformValue() },
     };
 }
 

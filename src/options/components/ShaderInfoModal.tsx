@@ -266,13 +266,14 @@ export default function ShaderInfoModal({ shaderObject, showModal, setShowModal,
       {showModal ? (
         <>
           <div
-            className="justify-center items-center flex overflow-x-hidden overflow-y-auto fixed inset-0 z-50 outline-none focus:outline-none"
+            className="justify-center flex overflow-x-hidden overflow-y-auto fixed inset-0 z-50 py-6 outline-none focus:outline-none"
           >
-            {/* Backdrop */}
-            <div className="absolute h-screen w-screen" onClick={() => setShowModal(false)} />
+            {/* Backdrop (fixed so it still covers the viewport when the dialog scrolls) */}
+            <div className="fixed inset-0" onClick={() => setShowModal(false)} />
 
-            {/* Content */}
-            <div className="relative w-auto my-6 mx-auto max-w-3xl">
+            {/* Content: my-auto centers short dialogs but, unlike items-center, never pushes
+                the top of a tall dialog above the scrollable area. */}
+            <div className="relative w-auto my-auto mx-auto max-w-3xl">
 
 
               { /* Card content */}

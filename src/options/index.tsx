@@ -10,8 +10,9 @@ import AboutModal from './components/AboutModal';
 import ThirdPartyLicensesModal from './components/ThirdPartyLicensesModal';
 import DebugLogModal from './components/DebugLogModal';
 import ShadertoyAssetConfirmModal from './components/ShadertoyAssetConfirmModal';
+import ReviewPromptModal from './components/ReviewPromptModal';
 import { useChromeStorageLocal } from '@eamonwoortman/use-chrome-storage';
-import { SETTINGS_UI_THEME } from '@src/storage/storageConstants';
+import { SETTINGS_UI_THEME, SETTINGS_REVIEW_PROMPT_HIDDEN } from '@src/storage/storageConstants';
 
 const App: React.FC = () => {
     const [showAbout, setShowAbout] = useState(false);
@@ -20,6 +21,10 @@ const App: React.FC = () => {
     const [showAssetConfirmModal, setShowAssetConfirmModal] = useState(false);
     const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
     const [uiTheme, setUiTheme] = useChromeStorageLocal<'classic' | 'audio'>(SETTINGS_UI_THEME, 'classic');
+    const [reviewPromptHidden, setReviewPromptHidden, , , reviewPromptLoaded] =
+        useChromeStorageLocal<boolean>(SETTINGS_REVIEW_PROMPT_HIDDEN, false);
+    // Shown once per Options page load until the user unticks "Show again next time".
+    const [reviewPromptClosed, setReviewPromptClosed] = useState(false);
     
     // Callback refs for communicating with OptionsSidebar
     const assetConfirmCallbackRef = React.useRef<((dontAskAgain: boolean) => void) | null>(null);
@@ -77,6 +82,13 @@ const App: React.FC = () => {
                 isOpen={showAbout} 
                 onClose={() => setShowAbout(false)} 
                 onOpenLicenses={() => setShowLicenses(true)}
+            />
+            <ReviewPromptModal
+                isOpen={reviewPromptLoaded && !reviewPromptHidden && !reviewPromptClosed}
+                onClose={(showAgain) => {
+                    setReviewPromptClosed(true);
+                    if (!showAgain) setReviewPromptHidden(true);
+                }}
             />
             <ThirdPartyLicensesModal 
                 isOpen={showLicenses} 

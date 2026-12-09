@@ -2,6 +2,9 @@
 // adapted to the standalone API surface. Pure logic — the host supplies hooks.
 import type { MidiEvent, MidiMapping, MidiMappings, OverlayBlendMode } from '../types';
 import { MIDI_TEXTURE_WIDTH } from '../constants';
+import { dispatchGlitchTarget, isGlitchTarget } from '../render/glitch/glitchMappingActions';
+import type { GlitchSettingsHooks } from '../render/glitch/glitchMappingActions';
+import type { GlitchController } from '../render/glitch/glitchRuntime';
 
 export const OVERLAY_TARGET_PREFIX = 'overlay:';
 export const OVERLAY_HIDE_TARGET = 'overlayHide';
@@ -66,11 +69,32 @@ export interface MidiMapperHooks {
     frequencyBins(): number;
     /** iMidi texture data (128x4, one byte per cell). */
     readonly midiState: Uint8Array;
+    /** Live glitch controls (glitch* targets). */
+    glitch?(): GlitchController | undefined;
+    /** Settings-level glitch changes (toggleGlitch / glitchTier). */
+    glitchSettings?: GlitchSettingsHooks;
+    /** Flip an extension settings toggle (see SETTINGS_TOGGLE_TARGETS). */
+    toggleSetting?(target: SettingsToggleTarget): void;
+    /** Set a numeric extension setting (randomizeTime / randomizeVariation / randomizeBeatInterval / eqBand:N). */
+    setSetting?(target: string, value: number): void;
 }
+
+/** Extension TOGGLE_STORAGE_MAP targets the library can apply (webcam/tab-title ones have no equivalent). */
+export const SETTINGS_TOGGLE_TARGETS = [
+    'randomizeBeat',
+    'toggleRandomizeShaders',
+    'toggleShaderCredits',
+    'toggleFps',
+    'toggleEnableIAmplifiedTime',
+] as const;
+export type SettingsToggleTarget = typeof SETTINGS_TOGGLE_TARGETS[number];
+const isSettingsToggle = (t: string): t is SettingsToggleTarget => (SETTINGS_TOGGLE_TARGETS as readonly string[]).includes(t);
+const NUMERIC_SETTINGS = ['randomizeTime', 'randomizeVariation', 'randomizeBeatInterval'];
 
 export class MidiMapper {
     private relativeAcc = new Map<string, number>();
     private overlayThrottle = createOverlayOpacityThrottle((msg) => this.hooks.overlay(msg));
+    private glitchTierState = { lastTierIndex: -1 };
 
     constructor(private hooks: MidiMapperHooks) {}
 
@@ -102,7 +126,20 @@ export class MidiMapper {
             }
             const target = mapping.target;
 
-            if (target === 'prevShader') {
+            if (isGlitchTarget(target)) {
+                if (this.hooks.glitchSettings) {
+                    dispatchGlitchTarget(
+                        target,
+                        mapping.source.type === 'noteon'
+                            ? { kind: 'button', pressed: evt.type === 'noteon' }
+                            : { kind: 'fader', value01: evt.value / 127, mapped },
+                        mapping,
+                        this.hooks.glitch?.(),
+                        this.hooks.glitchSettings,
+                        this.glitchTierState,
+                    );
+                }
+            } else if (target === 'prevShader') {
                 if (evt.type === 'noteon') this.hooks.prevShader();
             } else if (target === 'nextShader') {
                 if (evt.type === 'noteon') this.hooks.nextShader();
@@ -129,9 +166,15 @@ export class MidiMapper {
                 if (evt.type === 'noteon') this.dispatchSceneTarget(target);
             } else if (target.startsWith('selectShader:')) {
                 if (evt.type === 'noteon') this.hooks.selectShader(target.slice(13));
+            } else if (isSettingsToggle(target)) {
+                if (evt.type === 'noteon') this.hooks.toggleSetting?.(target);
+            } else if (NUMERIC_SETTINGS.includes(target)) {
+                this.hooks.setSetting?.(target, Math.round(mapped));
+            } else if (target.startsWith('eqBand:')) {
+                this.hooks.setSetting?.(target, Math.min(mapping.max, Math.max(mapping.min, mapped)));
             }
-            // Targets tied to extension storage/settings (randomize*, toggleWebcam,
-            // eqBand, ...) have no standalone equivalent and are ignored.
+            // toggleWebcam / toggleWebcamAudio / toggleDisplayCapture / toggleTabTitle have
+            // no standalone equivalent (the host owns capture) and are ignored.
         }
 
         // Always update iMidi texture state for note events

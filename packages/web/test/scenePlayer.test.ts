@@ -217,4 +217,23 @@ describe('ScenePlayer', () => {
         }), 'reset');
         expect(resets).toHaveLength(1);
     });
+
+    it('hold freezes the graph until released', async () => {
+        const { hooks, activated } = makeHooks({ a: shader('a.frag'), b: shader('b.frag') });
+        const p = new ScenePlayer(hooks);
+        const g = scene({
+            nodes: [node('start', 'start'), node('a', 'scene', { shaderRef: 'a' }), node('b', 'scene', { shaderRef: 'b' })],
+            edges: [edge('start', 'a', { type: 'manual' }), edge('a', 'b', { type: 'time', durationSeconds: 2 })],
+        });
+        await p.play(g);
+        await p.toggleHold();
+        expect(p.held).toBe(true);
+        for (const t of [0.5, 1, 1.5, 2, 2.5, 3]) await p.tick({ time: t });
+        expect(activated).toHaveLength(1);
+        await p.toggleHold();
+        await p.tick({ time: 3.5 });
+        expect(activated.map((s) => s.shaderName)).toEqual(['a.frag', 'b.frag']);
+        await p.stop();
+        expect(p.held).toBe(false);
+    });
 });

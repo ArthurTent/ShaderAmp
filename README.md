@@ -284,7 +284,7 @@ ShaderAmp has multiple contributors and sources. ShaderAmp wouldn't exist withou
 | [Shadertoy Chrome Plugin](https://github.com/patuwwy/ShaderToy-Chrome-Plugin) | Patu | — |
 | three.js | Ricardo Cabello (mrdoob) | MIT |
 | [react-three/fiber & drei](https://github.com/pmndrs/react-three-fiber) | pmndrs | MIT |
-| ShaderAmp | Eamon Woortman, Philipp Kühn, Kai Rathmann, Jonathan R. Warden, ArthurTent | MIT |
+| ShaderAmp | Eamon Woortman, Philipp Kühn, Kai Rathmann, Jonathan R. Warden, Magnus Thor, ArthurTent | MIT |
 | ShaderAmp Icon | Franz | CC0 |
 | ShaderAmp release Party | [c-base](http://c-base.de/) | sorry, you missed it |
 | Cubemap faces (abc.jpg) | [Leen Abdul Wahed](http://instagram.com/leen.oaw) | CC0 |

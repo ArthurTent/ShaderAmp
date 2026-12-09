@@ -45,12 +45,12 @@ export default function ThirdPartyLicensesModal({ isOpen, onClose }: Props) {
 
   return (
     <>
-      <div className="justify-center items-center flex overflow-x-hidden overflow-y-auto fixed inset-0 z-50 outline-none focus:outline-none">
+      <div className="justify-center flex overflow-x-hidden overflow-y-auto fixed inset-0 z-50 py-6 outline-none focus:outline-none">
         {/* Backdrop */}
-        <div className="absolute h-screen w-screen" onClick={onClose} />
+        <div className="fixed inset-0" onClick={onClose} />
 
         {/* Dialog */}
-        <div className="relative w-full max-w-[48rem] mx-4 my-6">
+        <div className="relative w-full max-w-[48rem] mx-4 my-auto">
           <div className="flex flex-col rounded-lg bg-white dark:bg-gray-800 shadow-2xl max-h-[80vh]">
 
             {/* Header */}

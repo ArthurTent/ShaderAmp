@@ -12,12 +12,12 @@ export default function AboutModal({ isOpen, onClose, onOpenLicenses }: Props) {
 
   return (
     <>
-      <div className="justify-center items-center flex overflow-x-hidden overflow-y-auto fixed inset-0 z-50 outline-none focus:outline-none">
+      <div className="justify-center flex overflow-x-hidden overflow-y-auto fixed inset-0 z-50 py-6 outline-none focus:outline-none">
         {/* Backdrop */}
-        <div className="absolute h-screen w-screen" onClick={onClose} />
+        <div className="fixed inset-0" onClick={onClose} />
 
         {/* Dialog */}
-        <div className="relative w-full max-w-[56rem] mx-4 my-6">
+        <div className="relative w-full max-w-[56rem] mx-4 my-auto">
           <div className="flex flex-col rounded-lg bg-white dark:bg-gray-800 shadow-2xl">
 
             {/* Header */}
@@ -215,7 +215,7 @@ export default function AboutModal({ isOpen, onClose, onOpenLicenses }: Props) {
                     {/* ShaderAmp contributors */}
                     <tr>
                       <td className="py-1 pr-3 text-gray-700 dark:text-gray-300">ShaderAmp</td>
-                      <td className="py-1 pr-3 text-gray-700 dark:text-gray-300">Eamon Woortman, Philipp Kühn,<br/>Kai Rathmann, Jonathan R. Warden, ArthurTent</td>
+                      <td className="py-1 pr-3 text-gray-700 dark:text-gray-300">Eamon Woortman, Philipp Kühn,<br/>Kai Rathmann, Jonathan R. Warden, Magnus Thor, ArthurTent</td>
                       <td className="py-1 text-gray-700 dark:text-gray-300">MIT</td>
                     </tr>
                   </tbody>

@@ -1,5 +1,7 @@
 import {
     ClampToEdgeWrapping,
+    DataTexture,
+    ShaderMaterial,
     FloatType,
     HalfFloatType,
     LinearFilter,
@@ -12,13 +14,15 @@ import {
     WebGLRenderTarget,
 } from 'three';
 import type { Texture } from 'three';
-import { AudioInput, isCrossOriginUrl } from './audio/AudioInput';
+import { AudioInput, EQ_FREQUENCIES, isCrossOriginUrl } from './audio/AudioInput';
 import { ForegroundCompositor } from './render/foreground';
 import { Blitter } from './render/blit';
 import { Catalog, normalizeShaderInput } from './assets/catalog';
 import { resolveAssetUrl } from './assets/assetUrl';
 import {
+    BEAT_BASS_THRESHOLD,
     DEFAULT_ASSET_BASE_URL,
+    DEFAULT_FFT_SIZE,
     DEFAULT_SHADER,
     FADE_DURATION,
     MAX_FRAME_DELTA,
@@ -32,17 +36,19 @@ import { attachMouse } from './input/mouse';
 import { MediaRegistry } from './media/MediaRegistry';
 import type { MediaEntry } from './media/MediaRegistry';
 import { MidiMapper } from './midi/MidiMapper';
+import type { SettingsToggleTarget } from './midi/MidiMapper';
 import { MidiService } from './midi/midiService';
 import { getPipMode, PipController } from './pip/pip';
 import { importScenePackage, isSceneGraph, packagedToShaderObject } from './scene/scenePackage';
 import { ScenePlayer } from './scene/ScenePlayer';
 import { createControls } from './ui/controls';
-import { AudioGate, averageLevel, BeatDetector, computeRate, stepTimes, wrappedDiff, wrapTime } from './render/clock';
+import { AudioGate, averageLevel, bassAverage, BeatDetector, computeRate, stepTimes, wrappedDiff, wrapTime } from './render/clock';
 import { FpsMeter, formatCredits, formatFps, Hud } from './render/hud';
+import { smoothFrameRate } from './render/frameRate';
 import { SoundShaderEngine } from './audio/SoundShaderEngine';
 import type { SoundChannelResolver, ShaderTimeSample } from './audio/SoundShaderEngine';
 import { injectShadertoyDefines } from './shader/preprocess';
-import { createSharedUniforms, getDateVector } from './shader/uniforms';
+import { createAudioTexture, createSharedUniforms, getDateVector } from './shader/uniforms';
 import type { SharedUniforms } from './shader/uniforms';
 import { ShaderProgram } from './shader/ShaderProgram';
 import { getBlackTexture } from './textures/TextureCache';
@@ -52,6 +58,7 @@ import type {
     ForegroundOptions,
     LiveOptions,
     MidiInputInfo,
+    JoystickMappings,
     MidiMappings,
     OverlayBlendMode,
     OverlayState,
@@ -61,7 +68,24 @@ import type {
     ShaderAmpOptions,
     ShaderInput,
     ShaderObject,
+    ShaderOptions,
+    ShaderTransitionSpec,
 } from './types';
+import { TransitionController } from './render/transitions/TransitionController';
+import type { TransitionOptions } from './render/transitions/TransitionController';
+import { GlitchLayer } from './render/glitch/GlitchLayer';
+import { Randomizer } from './scene/Randomizer';
+import { interpolatePosition, isSampleUsable, stepSyncedClock } from './audio/trackSync';
+import type { TrackPositionSample } from './audio/trackSync';
+import { collectSceneCredits } from './scene/sceneCredits';
+import type { SceneCredit } from './scene/sceneCredits';
+import { buildScenePackage } from './scene/sceneExport';
+import { VRPresenter } from './render/vr/VRPresenter';
+import { isGamepadSupported, JoystickMapper, JoystickService } from './input/joystick';
+import type { JoystickInputInfo } from './input/joystick';
+import { fillGamepadUniform, readFirstGamepad } from './input/gamepadUniform';
+import type { GlitchOptions } from './render/glitch/GlitchLayer';
+import type { GlitchController } from './render/glitch/glitchRuntime';
 
 type VideoBinding =
     | { kind: 'black' }
@@ -86,8 +110,26 @@ export class ShaderAmp {
     private previous: ShaderProgram | null = null;
     private fadeT = 0;
     private loadToken = 0;
+    /** Shader-switch transitions (extension's ShaderTransitionPass); null options = legacy opacity crossfade. */
+    private transitions: TransitionController;
+    private transitionOpts: TransitionOptions | null = null;
+    /** The extension's glitch layer (post-process on the main stage). */
+    private glitchLayer: GlitchLayer;
+    /** Shader randomizer state, kept like the extension's settings so MIDI toggles can flip parts of it. */
+    private randomizeState = { timer: false, interval: 5, variation: 2, beat: false, beatInterval: 4 };
+    private randomizer = new Randomizer();
+    private shaderOptions: ShaderOptions = {};
+    // Gamepad / joystick mappings (extension: joystickService + processJoystickEvent)
+    private joystickService: JoystickService | null = null;
+    private joystickMapper!: JoystickMapper;
+    private joystickMappings: JoystickMappings = [];
+    // WebXR immersive-vr session (extension: content/index.tsx + AnalyzerMesh vr/cinema modes)
+    private xrSession: XRSession | null = null;
+    private vr: VRPresenter | null = null;
+    /** External track position (setTrackPosition), sampled on the performance.now() axis. */
+    private trackSample: TrackPositionSample | null = null;
 
-    private opts: Required<Pick<ShaderAmpOptions, 'renderScale' | 'maxPixelRatio' | 'speedDivider' | 'volumeAmplifier' | 'trackSync' | 'amplifiedTime' | 'showCredits' | 'showFps' | 'soundBuffer' | 'soundOutput' | 'videoFollowTime'>> & {
+    private opts: Required<Pick<ShaderAmpOptions, 'renderScale' | 'maxPixelRatio' | 'speedDivider' | 'volumeAmplifier' | 'trackSync' | 'amplifiedTime' | 'showCredits' | 'showFps' | 'soundBuffer' | 'soundOutput' | 'videoFollowTime' | 'vrRenderScale'>> & {
         fadeDuration: number | null;
         videoTexture: NonNullable<ShaderAmpOptions['videoTexture']>;
         mediaBaseUrl?: string;
@@ -99,6 +141,7 @@ export class ShaderAmp {
     };
 
     private fftArray: Uint8Array;
+    private waveformArray: Uint8Array;
     private beatDetector = new BeatDetector();
     private mouse: ReturnType<typeof attachMouse> | null = null;
     private keyboard: ReturnType<typeof attachKeyboard> | null = null;
@@ -195,6 +238,7 @@ export class ShaderAmp {
         this.opts = {
             renderScale: options.renderScale ?? 0.75,
             maxPixelRatio: options.maxPixelRatio ?? 2,
+            vrRenderScale: options.vrRenderScale ?? 1,
             speedDivider: options.speedDivider ?? 25,
             volumeAmplifier: options.volumeAmplifier ?? 1,
             fadeDuration: fade === false ? null : typeof fade === 'object' ? fade.duration ?? FADE_DURATION : FADE_DURATION,
@@ -224,6 +268,14 @@ export class ShaderAmp {
         });
         this.renderer.autoClear = false;
         this.renderer.outputColorSpace = LinearSRGBColorSpace;
+        this.transitions = new TransitionController(this.renderer, this.camera, this.scene);
+        this.glitchLayer = new GlitchLayer(this.renderer, this.camera, this.scene);
+        // Extension: a random transition may become a glitch transition (1 in poolSize+1).
+        this.transitions.rollGlitch = (poolSize) => this.glitchLayer.inTransitions && Math.random() < 1 / (poolSize + 1);
+        this.applyTransitionOption(options.transition);
+        this.applyGlitchOption(options.glitch);
+        this.applyRandomizeOption(options.randomize);
+        if (options.shaderOptions) this.shaderOptions = { ...options.shaderOptions };
         // GLSL errors surface at first render, not in loadShader(): report them
         // as 'error' events so callers can fall back to another shader.
         this.renderer.debug.onShaderError = (gl, program, vs, fs) => {
@@ -240,11 +292,13 @@ export class ShaderAmp {
             volumeAmplifier: this.opts.volumeAmplifier,
             connectToDestination: options.connectToDestination,
             eqGains: options.eqGains,
+            eqApplyToOutput: options.eqApplyToOutput,
         });
         this.audio.setSource(options.source ?? null);
 
         this.shared = createSharedUniforms(this.audio.sampleRate);
-        this.fftArray = (this.shared.iAudioData.value as any).image.data;
+        this.fftArray = new Uint8Array((this.shared.iAudioData.value as any).image.width);
+        this.waveformArray = new Uint8Array(this.fftArray.length);
 
         if (options.mouse !== false) {
             this.mouse = attachMouse(this.canvas, this.shared.iMouse.value, () => this.bufferSize);
@@ -269,13 +323,14 @@ export class ShaderAmp {
             getUniform: (shaderName, name) => this.customUniformValues.get(shaderName)?.[name],
             currentShaderName: () => this.current?.shader.shaderName,
             setOverlay: (state) => this.applyOverlayState(state),
+            setGlitch: (state) => this.glitchLayer.setSceneState(state),
             resetShaderClock: () => this.resetTime(),
             onEnterNode: (scene, node) => this.emitter.emit('scenenode', { scene, node }),
             onStateChange: (scene, playing) => this.emitter.emit('scenechange', { scene, playing }),
         });
         for (const scene of options.scenes ?? []) this.scenePlayer.addScene(scene);
 
-        this.midiMapper = new MidiMapper({
+        const mapperHooks = {
             prevShader: () => void this.prev(),
             nextShader: () => void this.next(),
             resetTime: () => this.resetTime(),
@@ -300,7 +355,23 @@ export class ShaderAmp {
                 if (bin < this.midiFftInjection.length) this.midiFftInjection[bin] = value;
             },
             frequencyBins: () => this.fftArray.length,
-            midiState: (this.shared.iMidi.value as any).image.data as Uint8Array,
+            glitch: () => this.glitchLayer.controller,
+            toggleSetting: (target) => this.toggleSetting(target),
+            setSetting: (target, value) => this.setSetting(target, value),
+            glitchSettings: {
+                toggleAuto: () => {
+                    const o = this.glitchLayer.options;
+                    this.setGlitch({ auto: this.glitchLayer.isEnabled ? !(o.auto ?? true) : true });
+                },
+                setSize: (size) => this.setGlitch({ size }),
+            },
+        } satisfies Omit<ConstructorParameters<typeof MidiMapper>[0], 'midiState'>;
+        this.midiMapper = new MidiMapper({ ...mapperHooks, midiState: (this.shared.iMidi.value as any).image.data as Uint8Array });
+        this.joystickMapper = new JoystickMapper({
+            ...mapperHooks,
+            mouse: () => this.shared.iMouse.value,
+            resolution: () => ({ x: this.shared.iResolution.value.x, y: this.shared.iResolution.value.y }),
+            joystickState: (this.shared.iJoystick.value as any).image.data as Uint8Array,
         });
 
         if (options.foreground) this.foreground = new ForegroundCompositor(options.foreground);
@@ -365,6 +436,9 @@ export class ShaderAmp {
             amp.enableMidi(mappings).catch((err) =>
                 amp.emitter.emit('error', { error: err as Error, phase: 'midi' }));
         }
+        if (options.joystick) {
+            amp.enableJoystick(typeof options.joystick === 'object' ? options.joystick.mappings : undefined);
+        }
         amp.emitter.emit('ready', undefined);
         if (options.autoStart !== false) amp.start();
         return amp;
@@ -410,6 +484,33 @@ export class ShaderAmp {
         this.emitter.off(e, cb);
     }
 
+    /**
+     * Feed the playback position of an external player that is not an
+     * HTMLMediaElement (YouTube iframe API, Spotify SDK, ...). With
+     * `trackSync: true` the shader clock slews onto it (snaps on seeks, holds
+     * while paused), like the extension's media sync. Call it whenever the
+     * player reports a position (a few times a second while playing); samples
+     * older than 3 s stop driving the clock. Pass `null` to clear.
+     */
+    setTrackPosition(
+        seconds: number | null,
+        opts?: { playing?: boolean; rate?: number; duration?: number; precision?: 'exact' | 'coarse' },
+    ): void {
+        if (seconds === null || !Number.isFinite(seconds)) {
+            this.trackSample = null;
+            return;
+        }
+        this.trackSample = {
+            platform: 'html-media',
+            position: Math.max(0, seconds),
+            duration: opts?.duration,
+            playbackRate: opts?.rate ?? 1,
+            paused: opts?.playing === false,
+            sampledAt: performance.now(),
+            precision: opts?.precision ?? 'exact',
+        };
+    }
+
     setSource(input: AudioSourceInput): void {
         this.audio.setSource(input);
         this.shared.iSampleRate.value = this.audio.sampleRate;
@@ -453,10 +554,16 @@ export class ShaderAmp {
             this.audio.setVolumeAmplifier(partial.volumeAmplifier);
         }
         if (partial.eqGains !== undefined) this.audio.setEqGains(partial.eqGains);
+        if (partial.eqApplyToOutput !== undefined) this.audio.setEqApplyToOutput(partial.eqApplyToOutput);
         if (partial.fade !== undefined) {
             const f = partial.fade;
             this.opts.fadeDuration = f === false ? null : typeof f === 'object' ? f.duration ?? FADE_DURATION : FADE_DURATION;
         }
+        if (partial.transition !== undefined) this.applyTransitionOption(partial.transition);
+        if (partial.glitch !== undefined) this.applyGlitchOption(partial.glitch);
+        if (partial.randomize !== undefined) this.applyRandomizeOption(partial.randomize);
+        if (partial.vrRenderScale !== undefined) this.opts.vrRenderScale = partial.vrRenderScale; // applies to the next session
+        if (partial.shaderOptions !== undefined) this.shaderOptions = { ...partial.shaderOptions };
         if (partial.showCredits !== undefined) this.opts.showCredits = partial.showCredits;
         if (partial.showFps !== undefined) this.opts.showFps = partial.showFps;
         if (partial.waitForAudio !== undefined) this.audioGate.setEnabled(partial.waitForAudio);
@@ -515,11 +622,113 @@ export class ShaderAmp {
         this.keyboard?.reset();
     }
 
-    async loadShader(input: ShaderInput): Promise<void> {
-        return this.loadShaderInternal(input, false);
+    /**
+     * Load a shader. `opts.transition` overrides the transition for this one switch
+     * (e.g. `{ effect: 'WhipPan', durationSeconds: 1 }` or `{ effect: 'cut' }`), like a
+     * scene Transition node; a shader object's own `transition` field does the same.
+     */
+    async loadShader(input: ShaderInput, opts?: { transition?: ShaderTransitionSpec }): Promise<void> {
+        return this.loadShaderInternal(input, false, opts?.transition);
     }
 
-    async loadShaderInternal(input: ShaderInput, first: boolean): Promise<void> {
+    private applyRandomizeOption(r: ShaderAmpOptions['randomize']): void {
+        if (r === undefined) return;
+        const st = this.randomizeState;
+        if (!r) {
+            st.timer = false;
+            st.beat = false;
+        } else {
+            const o = r === true ? {} : r;
+            st.timer = o.timer ?? true;
+            if (o.interval !== undefined) st.interval = o.interval;
+            if (o.variation !== undefined) st.variation = o.variation;
+            st.beat = (o.everyBeats ?? 0) > 0;
+            if (st.beat) st.beatInterval = Math.round(o.everyBeats!);
+        }
+        this.syncRandomizer();
+    }
+
+    private syncRandomizer(): void {
+        const st = this.randomizeState;
+        this.randomizer.configure(
+            st.timer || st.beat
+                ? { timer: st.timer, interval: st.interval, variation: st.variation, everyBeats: st.beat ? st.beatInterval : 0 }
+                : null,
+            performance.now(),
+        );
+    }
+
+    /** Extension settings toggles mapped to MIDI buttons. */
+    private toggleSetting(target: SettingsToggleTarget): void {
+        switch (target) {
+            case 'randomizeBeat': this.randomizeState.beat = !this.randomizeState.beat; this.syncRandomizer(); break;
+            case 'toggleRandomizeShaders': this.randomizeState.timer = !this.randomizeState.timer; this.syncRandomizer(); break;
+            case 'toggleShaderCredits': this.setOptions({ showCredits: !this.opts.showCredits }); break;
+            case 'toggleFps': this.setOptions({ showFps: !this.opts.showFps }); break;
+            case 'toggleEnableIAmplifiedTime': this.setOptions({ amplifiedTime: !this.opts.amplifiedTime }); break;
+        }
+    }
+
+    /** Numeric extension settings mapped to MIDI knobs. */
+    private setSetting(target: string, value: number): void {
+        const st = this.randomizeState;
+        if (target === 'randomizeTime') st.interval = Math.max(0, value);
+        else if (target === 'randomizeVariation') st.variation = Math.max(0, value);
+        else if (target === 'randomizeBeatInterval') st.beatInterval = Math.max(1, value);
+        else if (target.startsWith('eqBand:')) {
+            const band = parseInt(target.slice(7), 10);
+            const gains = this.audio.getEqGains();
+            while (gains.length < EQ_FREQUENCIES.length) gains.push(0);
+            if (!Number.isNaN(band) && band >= 0 && band < gains.length) {
+                gains[band] = value;
+                this.audio.setEqGains(gains);
+            }
+            return;
+        }
+        this.syncRandomizer();
+    }
+
+    private applyGlitchOption(g: ShaderAmpOptions['glitch']): void {
+        if (g === undefined) return;
+        this.glitchLayer.configure(!g ? null : g === true ? {} : g);
+    }
+
+    /** Change glitch options live (merged into the current ones; enables the layer). */
+    setGlitch(partial: GlitchOptions): void {
+        this.glitchLayer.configure({ ...this.glitchLayer.options, ...partial });
+    }
+
+    /**
+     * Fire one glitch burst: a specific mode (0..50, see GLITCH_MODES) for `durationSec`,
+     * or a pick from the active pool. Works with the layer's auto bursts off.
+     */
+    triggerGlitch(modeId?: number | null, durationSec?: number): void {
+        this.glitchLayer.trigger(modeId, durationSec);
+    }
+
+    /** Hold one glitch mode until `lockGlitch(null)` (overrides options and scene Glitch nodes). */
+    lockGlitch(modeId: number | null): void {
+        this.glitchLayer.controller.lock(modeId);
+    }
+
+    /** Live glitch controls (lock / select / trigger / intensity), as used by MIDI mappings. */
+    get glitch(): GlitchController {
+        return this.glitchLayer.controller;
+    }
+
+    private applyTransitionOption(t: ShaderAmpOptions['transition']): void {
+        if (t === undefined) return;
+        if (!t) {
+            this.transitionOpts = null;
+            return;
+        }
+        this.transitionOpts = t === true ? {} : { ...t };
+        this.transitions.configure(this.transitionOpts);
+        // Create the pass now so its shader is compiled before the first switch.
+        this.transitions.ensurePass(this.bufferSize.width, this.bufferSize.height, this.shared?.iAudioData.value);
+    }
+
+    async loadShaderInternal(input: ShaderInput, first: boolean, transitionSpec?: ShaderTransitionSpec): Promise<void> {
         const token = ++this.loadToken;
         try {
             const shader = typeof input === 'string'
@@ -548,9 +757,35 @@ export class ShaderAmp {
             }
 
             this.applyShaderVideo(shader);
+            this.setAudioTextureSize(shader.metaData?.fftSize || DEFAULT_FFT_SIZE);
+            const scaleBefore = this.effectiveRenderScale;
 
-            const fading = !first && this.opts.fadeDuration !== null && this.current !== null;
-            if (fading) {
+            // A per-switch spec (scene Transition node / loadShader option) overrides the fade setting.
+            const spec = transitionSpec ?? shader.transition;
+            const fading = !first && this.current !== null &&
+                (spec ? spec.effect !== 'cut' : this.opts.fadeDuration !== null);
+            const usePass = fading && (this.transitionOpts !== null || !!spec) && !this.renderer.xr.isPresenting;
+            if (usePass) {
+                // Extension behaviour: snapshot the outgoing frame once, then blend it
+                // with the live incoming shader through the transition pass.
+                const armed = this.transitions.begin({
+                    outgoing: this.current!.mesh.material as ShaderMaterial,
+                    spec,
+                    size: this.bufferSize,
+                    audioTexture: this.shared.iAudioData.value,
+                });
+                if (armed.glitchMode !== undefined) this.glitchLayer.ensurePass();
+                for (const old of [this.previous, this.current]) {
+                    old?.mesh.removeFromParent();
+                    old?.dispose();
+                }
+                this.previous = null;
+                this.current = program;
+                this.current.mesh.renderOrder = 0;
+                this.current.setOpacity(1);
+                this.scene.add(this.current.mesh);
+            } else if (fading) {
+                this.transitions.end();
                 this.previous?.mesh.removeFromParent();
                 this.previous?.dispose();
                 this.previous = this.current!;
@@ -561,6 +796,7 @@ export class ShaderAmp {
                 this.current.setOpacity(0);
                 this.scene.add(this.current.mesh);
             } else {
+                this.transitions.end();
                 if (this.current) {
                     this.current.mesh.removeFromParent();
                     this.current.dispose();
@@ -573,6 +809,7 @@ export class ShaderAmp {
                 this.scene.add(this.current.mesh);
             }
             this.resetAdaptiveScale();
+            if (this.effectiveRenderScale !== scaleBefore) this.resize();
             void this.syncSoundEngine(true);
             this.emitter.emit('shaderchange', { shader });
         } catch (err) {
@@ -607,9 +844,11 @@ export class ShaderAmp {
     /** Catalog + scene-imported shaders, minus hidden — mirrors the extension's unified list. */
     private async visibleShaders(): Promise<ShaderObject[]> {
         this.catalogCache = await this.catalog.load();
+        // Hidden = shader metadata or the user's shaderOptions (extension: settings.shaderOptions[key].isHidden).
+        const hidden = (key: string) => this.shaderOptions[key]?.isHidden === true;
         return [
-            ...this.catalogCache.filter((s) => !s.metaData?.hidden),
-            ...this.sceneShaders.values(),
+            ...this.catalogCache.filter((s) => !s.metaData?.hidden && !hidden(s.shaderName)),
+            ...[...this.sceneShaders.entries()].filter(([ref, s]) => !hidden(ref) && !hidden(s.shaderName)).map(([, s]) => s),
         ];
     }
 
@@ -714,6 +953,44 @@ export class ShaderAmp {
         return this.scenePlayer.togglePause();
     }
 
+    /** Hold the current scene node (no transitions) while the shader clock keeps running. */
+    toggleSceneHold(): Promise<void> {
+        return this.scenePlayer.toggleHold();
+    }
+
+    get isSceneHeld(): boolean {
+        return this.scenePlayer.held;
+    }
+
+    /** One credit per shader used by a scene's shader/overlay nodes, in node order. */
+    async getSceneCredits(sceneId: string): Promise<SceneCredit[]> {
+        const scene = this.scenePlayer.findScene(sceneId);
+        if (!scene) return [];
+        const catalog = this.catalogCache ?? (await this.catalog.load().catch(() => [] as ShaderObject[]));
+        return collectSceneCredits(scene.nodes, (ref) => {
+            const shader = this.sceneShaders.get(ref) ?? catalog.find((s) => s.shaderName === ref);
+            return { meta: shader?.metaData ?? null, label: shader?.metaData?.shaderName || shader?.shaderName || ref };
+        });
+    }
+
+    /**
+     * Export a registered scene as a `.zip` scene package (same format the extension
+     * exports and imports): scene graph + its non-catalog shaders + their custom media.
+     * `missing` lists refs that could not be packaged.
+     */
+    async exportScene(sceneId: string): Promise<{ blob: Blob; missing: string[] }> {
+        const scene = this.scenePlayer.findScene(sceneId);
+        if (!scene) throw new Error(`Unknown scene: ${sceneId}`);
+        const catalog = this.catalogCache ?? (await this.catalog.load().catch(() => [] as ShaderObject[]));
+        const builtin = new Set(catalog.map((s) => s.shaderName));
+        const { blob, missing } = await buildScenePackage(scene, {
+            shaders: this.sceneShaders,
+            isBuiltin: (ref) => builtin.has(ref),
+            media: this.mediaRegistry,
+        });
+        return { blob, missing };
+    }
+
     /** Follow the current node's manual edge (or first outgoing edge). */
     advanceScene(): Promise<void> {
         return this.scenePlayer.manualAdvance();
@@ -784,6 +1061,127 @@ export class ShaderAmp {
 
     get isMidiActive(): boolean {
         return this.midiActive;
+    }
+
+    // ---- WebXR / VR ----
+
+    /** Whether the browser offers immersive-vr sessions (WebXR). */
+    static async isVRSupported(): Promise<boolean> {
+        const xr = typeof navigator !== 'undefined' ? (navigator as any).xr : undefined;
+        if (!xr?.isSessionSupported) return false;
+        try {
+            return await xr.isSessionSupported('immersive-vr');
+        } catch {
+            return false;
+        }
+    }
+
+    get isVRActive(): boolean {
+        return this.xrSession !== null;
+    }
+
+    /**
+     * Start an immersive-vr session (must run from a user gesture). Shaders with
+     * `mainVR()` render per eye with head-tracked rays; other shaders play on a
+     * 16:9 cinema screen. Shader transitions are skipped while presenting, like
+     * in the extension. Resolves false when WebXR is unavailable or refused.
+     */
+    async enterVR(opts?: { renderScale?: number }): Promise<boolean> {
+        if (this.xrSession || this.destroyed) return this.xrSession !== null;
+        const xr = (navigator as any).xr;
+        if (!xr?.requestSession) return false;
+        let session: XRSession;
+        try {
+            session = await xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
+        } catch (err) {
+            this.emitter.emit('error', { error: err as Error, phase: 'webgl' });
+            return false;
+        }
+        const scale = opts?.renderScale ?? this.opts.vrRenderScale;
+        this.vr ??= new VRPresenter();
+        this.cancelFrame();
+        this.xrSession = session;
+        this.renderer.xr.enabled = true;
+        // Register the XR loop before the session starts: three stops its window loop on sessionstart.
+        this.renderer.setAnimationLoop((t: number) => this.frame(t));
+        try {
+            this.renderer.xr.setFramebufferScaleFactor(scale);
+            this.renderer.xr.setReferenceSpaceType('local-floor');
+            try {
+                await this.renderer.xr.setSession(session);
+            } catch {
+                this.renderer.xr.setReferenceSpaceType('local');
+                await this.renderer.xr.setSession(session);
+            }
+        } catch (err) {
+            this.onXRSessionEnd();
+            session.end().catch(() => {});
+            this.emitter.emit('error', { error: err as Error, phase: 'webgl' });
+            return false;
+        }
+        session.addEventListener('end', this.onXRSessionEnd);
+        this.emitter.emit('vrenter', undefined);
+        return true;
+    }
+
+    /** End the immersive session (no-op when not presenting). */
+    async exitVR(): Promise<void> {
+        const s = this.xrSession;
+        if (!s) return;
+        try {
+            await s.end();
+        } catch {
+            this.onXRSessionEnd();
+        }
+    }
+
+    private onXRSessionEnd = (): void => {
+        if (!this.xrSession) return;
+        this.xrSession.removeEventListener('end', this.onXRSessionEnd);
+        this.xrSession = null;
+        this.renderer.setAnimationLoop(null);
+        this.renderer.xr.enabled = false;
+        this.renderer.setRenderTarget(null);
+        this.vr?.restore();
+        this.shared.iVRMode.value = 0;
+        this.lastFrameMs = 0;
+        this.resize();
+        this.emitter.emit('vrexit', undefined);
+        this.scheduleFrame();
+    };
+
+    // ---- Gamepad / joystick ----
+
+    /**
+     * Poll the Gamepad API every frame: fill the `iJoystick` texture (row 0 axes,
+     * 1 held, 2 just pressed, 3 just released) and dispatch joystick mappings
+     * (extension format). Returns false when the Gamepad API is unavailable.
+     * Browsers expose a pad only after a button press on it.
+     */
+    enableJoystick(mappings?: JoystickMappings): boolean {
+        if (mappings) this.joystickMappings = mappings;
+        if (!isGamepadSupported()) return false;
+        this.joystickService ??= new JoystickService();
+        return true;
+    }
+
+    disableJoystick(): void {
+        this.joystickService = null;
+        const state = (this.shared.iJoystick.value as any).image.data as Uint8Array;
+        state.fill(0);
+        (this.shared.iJoystick.value as any).needsUpdate = true;
+    }
+
+    setJoystickMappings(mappings: JoystickMappings): void {
+        this.joystickMappings = mappings;
+    }
+
+    getJoystickInputs(): JoystickInputInfo[] {
+        return this.joystickService?.getInputs() ?? [];
+    }
+
+    get isJoystickActive(): boolean {
+        return this.joystickService !== null;
     }
 
     // ---- scene/midi internals ----
@@ -1016,6 +1414,13 @@ export class ShaderAmp {
 
     destroy(): void {
         if (this.destroyed) return;
+        if (this.xrSession) {
+            const s = this.xrSession;
+            this.onXRSessionEnd();
+            s.end().catch(() => {});
+        }
+        this.vr?.dispose();
+        this.vr = null;
         this.destroyed = true;
         this.pip.dispose();
         this.controls?.dispose();
@@ -1029,6 +1434,8 @@ export class ShaderAmp {
         this.stop();
         this.foreground?.dispose();
         this.foreground = null;
+        this.transitions.dispose();
+        this.glitchLayer.dispose();
         this.screenTarget?.dispose();
         this.screenTarget = null;
         this.blitter?.dispose();
@@ -1202,6 +1609,15 @@ export class ShaderAmp {
     }
 
     /** Current effective render scale (changes over time with `adaptiveScale`). */
+    /**
+     * renderScale floored by the shader's `metaData.minRenderScale` (extension: content/index.tsx),
+     * e.g. for shaders whose buffers store state at fixed pixel positions.
+     */
+    private get effectiveRenderScale(): number {
+        const min = Number(this.current?.shader.metaData?.minRenderScale);
+        return isFinite(min) && min > 0 ? Math.max(this.opts.renderScale, Math.min(1, min)) : this.opts.renderScale;
+    }
+
     get renderScale(): number {
         return this.opts.renderScale;
     }
@@ -1279,6 +1695,8 @@ export class ShaderAmp {
     // ---- sizing / observers / context ----
 
     private resize(): void {
+        // three refuses setSize while presenting; XR frames size the passes from the eye buffer.
+        if (this.renderer.xr.isPresenting) return;
         const fixed = this.opts.size;
         if (fixed) {
             const w = Math.max(1, Math.round(fixed.width));
@@ -1286,7 +1704,7 @@ export class ShaderAmp {
             this.renderer.setPixelRatio(1);
             this.renderer.setSize(w, h, false);
             this.outputSize = { width: w, height: h };
-            const scale = Math.min(1, Math.max(0.05, this.opts.renderScale));
+            const scale = Math.min(1, Math.max(0.05, this.effectiveRenderScale));
             const bw = Math.max(1, Math.round(w * scale));
             const bh = Math.max(1, Math.round(h * scale));
             if (bw === w && bh === h) {
@@ -1304,7 +1722,7 @@ export class ShaderAmp {
         const el = this.root ?? this.canvas;
         const cssW = Math.max(1, el.clientWidth || 1);
         const cssH = Math.max(1, el.clientHeight || 1);
-        const pixelRatio = Math.min(window.devicePixelRatio || 1, this.opts.maxPixelRatio) * this.opts.renderScale;
+        const pixelRatio = Math.min(window.devicePixelRatio || 1, this.opts.maxPixelRatio) * this.effectiveRenderScale;
         this.renderer.setPixelRatio(pixelRatio);
         this.renderer.setSize(cssW, cssH, false);
         this.applyBufferSize();
@@ -1319,9 +1737,11 @@ export class ShaderAmp {
     private setBufferSize(width: number, height: number): void {
         this.bufferSize = { width: Math.max(1, width), height: Math.max(1, height) };
         this.shared.iResolution.value.set(this.bufferSize.width, this.bufferSize.height, 1);
-        this.previous?.resize(this.bufferSize.width, this.bufferSize.height);
-        this.current?.resize(this.bufferSize.width, this.bufferSize.height);
-        this.overlayProgram?.resize(this.bufferSize.width, this.bufferSize.height);
+        this.previous?.resize(this.bufferSize.width, this.bufferSize.height, this.renderer);
+        this.current?.resize(this.bufferSize.width, this.bufferSize.height, this.renderer);
+        this.overlayProgram?.resize(this.bufferSize.width, this.bufferSize.height, this.renderer);
+        this.transitions?.resize(this.bufferSize.width, this.bufferSize.height);
+        this.glitchLayer?.resize(this.bufferSize.width, this.bufferSize.height);
     }
 
     private onContextLost = (e: Event) => {
@@ -1352,6 +1772,8 @@ export class ShaderAmp {
     // ---- frame loop ----
 
     private scheduleFrame(): void {
+        // During a WebXR session the XR animation loop drives frame().
+        if (this.xrSession) return;
         if (!this.running || this.destroyed || !this.visible || this.frameHandle) return;
         if (this.opts.frameLoop === 'timer') {
             const interval = 1000 / Math.max(1, this.opts.frameRate);
@@ -1376,9 +1798,78 @@ export class ShaderAmp {
         else clearTimeout(h.id);
     }
 
+    /**
+     * Glitch layer (extension: AnalyzerMesh): post-process the stage — the running transition's
+     * output or the current shader — and show it instead of the stage while visually active.
+     */
+    private updateGlitchLayer(iTime: number): void {
+        const transitionShowing = this.transitions.showing;
+        const armed = this.transitions.current;
+        const stage = transitionShowing
+            ? this.transitions.transitionPass!.activeMaterial
+            : this.current ? (this.current.mesh.material as ShaderMaterial) : null;
+        const active = this.glitchLayer.update({
+            stage,
+            iTime,
+            iAmplifiedTime: this.shared.iAmplifiedTime.value,
+            audioTexture: this.shared.iAudioData.value,
+            fft: this.fftArray,
+            transition: transitionShowing && armed ? { progress: this.transitions.currentProgress, glitchMode: armed.glitchMode } : null,
+        });
+        if (active && transitionShowing) {
+            this.transitions.setDisplayMaterial(this.glitchLayer.glitchPass!.displayMaterial);
+            this.glitchLayer.showDisplay(false);
+        } else if (active && this.current) {
+            this.current.mesh.visible = false;
+            this.glitchLayer.showDisplay(true);
+        } else {
+            this.glitchLayer.showDisplay(false);
+            if (!this.transitions.active && this.current) this.current.mesh.visible = true;
+        }
+    }
+
+    /** Resize iAudioData to fftSize/2 bins (per-shader `metaData.fftSize`, like the extension). */
+    private setAudioTextureSize(fftSize: number): void {
+        const bins = Math.max(1, Math.floor(fftSize / 2));
+        const old = this.shared.iAudioData.value as DataTexture;
+        if (old.image.width === bins) return;
+        this.shared.iAudioData.value = createAudioTexture(bins);
+        old.dispose();
+        this.fftArray = new Uint8Array(bins);
+        this.waveformArray = new Uint8Array(bins);
+    }
+
+    /** Row 0 = spectrum (incl. MIDI injection), row 1 = waveform. */
+    private writeAudioTexture(): void {
+        const tex = this.shared.iAudioData.value as DataTexture;
+        const data = tex.image.data as unknown as Uint8Array;
+        const bins = tex.image.width;
+        data.set(this.fftArray.subarray(0, bins), 0);
+        this.audio.getTimeDomainData(this.waveformArray);
+        data.set(this.waveformArray.subarray(0, bins), bins);
+        tex.needsUpdate = true;
+    }
+
     private frame = (nowMs: number): void => {
         this.frameHandle = null;
         if (!this.running || this.destroyed) return;
+
+        // WebXR: WebXRManager bound this frame's headset target; offscreen passes must render
+        // without the XR camera, so xr.enabled stays off until the final per-eye draw.
+        const xrOn = !!this.xrSession && this.renderer.xr.isPresenting && !!this.vr;
+        const xrTarget = xrOn ? this.renderer.getRenderTarget() : null;
+        let xrMode: 'vr' | 'cinema' = 'cinema';
+        if (xrOn) {
+            this.renderer.xr.enabled = false;
+            const main = this.current ? (this.current.mesh.material as ShaderMaterial) : null;
+            const { mode, size } = this.vr!.modeFor(main, this.renderer);
+            xrMode = mode;
+            if (size && (size.width !== this.bufferSize.width || size.height !== this.bufferSize.height)) {
+                this.outputSize = { ...size };
+                this.setBufferSize(size.width, size.height);
+            }
+            this.shared.iVRMode.value = mode === 'vr' ? 1 : 0;
+        }
 
         const rawDelta = this.lastFrameMs ? Math.max((nowMs - this.lastFrameMs) / 1000, 0) : 0;
         const delta = Math.min(rawDelta, MAX_FRAME_DELTA);
@@ -1389,7 +1880,7 @@ export class ShaderAmp {
         this.audio.getFrequencyData(this.fftArray);
         // Wait-for-audio gate: checked before MIDI injection so only real audio opens it.
         const timeGated = this.audioGate.enabled ? this.audioGate.update(averageLevel(this.fftArray)) : false;
-        if (this.midiActive) {
+        if (this.midiActive || this.joystickService) {
             // MIDI: blend injected note energy into the FFT buffer and decay
             const inj = this.midiFftInjection;
             for (let i = 0; i < Math.min(inj.length, this.fftArray.length); i++) {
@@ -1411,10 +1902,16 @@ export class ShaderAmp {
         this.lastAudioLevel = avg;
         if (this.opts.showFps) this.fpsMeter.sample(rawDelta, nowMs);
         const beat = this.beatDetector.update(this.fftArray, nowMs);
-        if (beat) {
-            this.emitter.emit('beat', { energy: averageLevel(this.fftArray) });
+        if (beat) this.emitter.emit('beat', { energy: averageLevel(this.fftArray) });
+        // Scene beat triggers and beat-randomize count beat *frames* (bass average above the
+        // threshold), exactly like the extension's AnalyzerMesh, so scenes authored there
+        // advance identically. The public 'beat' event above stays debounced.
+        if (bassAverage(this.fftArray) > BEAT_BASS_THRESHOLD) {
             void this.scenePlayer.onBeat();
+            if (this.randomizer.beat() && !this.scenePlayer.playing) void this.random();
         }
+        // Randomize timer (extension: paused while a scene plays; the timer keeps cycling).
+        if (this.randomizer.tick(nowMs) && !this.scenePlayer.playing) void this.random();
 
         // Scene controller inputs: RMS time-domain level + shader clock tick.
         const analyser = this.audio.analyser;
@@ -1447,6 +1944,14 @@ export class ShaderAmp {
             // Hold the clock at 0 until audio starts (reproducible audio/video sync).
             this.shared.iTime.value = 0;
             this.shared.iAmplifiedTime.value = 0;
+        } else if (this.scenePlayer.playing && this.scenePlayer.paused) {
+            // Scene transport paused (extension: STATE_SCENE_CLOCK_PAUSED): the clock holds.
+        } else if (this.opts.trackSync && this.trackSample && isSampleUsable(this.trackSample, nowMs)) {
+            // External player position (setTrackPosition): slew-lock like the extension.
+            const s = this.trackSample;
+            const target = interpolatePosition(s, nowMs);
+            this.shared.iTime.value = stepSyncedClock(prevITime, target, delta, s.playbackRate, s.precision ?? 'exact', s.paused);
+            if (!s.paused) this.shared.iAmplifiedTime.value += delta * rate * shaderSpeed;
         } else if (syncEl) {
             // Track sync: the shader clock follows the media position exactly —
             // snaps on seeks, freezes while paused (extension's settings.trackSync).
@@ -1468,13 +1973,20 @@ export class ShaderAmp {
         if (this.soundEngine && audioCtx) {
             this.shaderTime = { iTime: this.shared.iTime.value, audioTime: audioCtx.currentTime };
         }
-        this.shared.iFrameRate.value = delta > 0 ? 1 / delta : 60;
+        this.shared.iFrameRate.value = smoothFrameRate(this.shared.iFrameRate.value, delta);
         this.shared.iDate.value = getDateVector();
 
         // 3. inputs + textures
+        if (this.joystickService) {
+            for (const evt of this.joystickService.poll()) this.joystickMapper.handleEvent(evt, this.joystickMappings);
+            (this.shared.iJoystick.value as any).needsUpdate = true;
+        }
+        // Shadertoy iGamepad: first connected standard-layout pad (extension: AnalyzerMesh).
+        const pad = readFirstGamepad();
+        fillGamepadUniform(this.shared.iGamepad.value, pad?.axes ?? [], pad ? pad.buttons : null);
         this.keyboard?.update(this.shared.iTime.value);
         (this.shared.iKeyboard.value as any).needsUpdate = true;
-        (this.shared.iAudioData.value as any).needsUpdate = true;
+        this.writeAudioTexture();
         if (this.video.kind === 'fallback') this.video.fb.update(delta);
         if (this.video.kind === 'video') {
             const el = this.video.element;
@@ -1527,6 +2039,15 @@ export class ShaderAmp {
         this.previous?.renderPasses(this.renderer, this.camera);
         this.current?.renderPasses(this.renderer, this.camera);
         this.overlayProgram?.renderPasses(this.renderer, this.camera);
+        if (this.transitions.active && this.current) {
+            this.transitions.update({
+                delta,
+                incoming: this.current.mesh,
+                iTime,
+                audioTexture: this.shared.iAudioData.value,
+            });
+        }
+        this.updateGlitchLayer(iTime);
 
         // Scene graph tick — 'auto' timeSource follows the displayed clock
         // (iAmplifiedTime, or iTime when amplifiedTime is off).
@@ -1541,7 +2062,14 @@ export class ShaderAmp {
         this.emitter.emit('clock', clock);
 
         // 6. screen
-        if (this.screenTarget && this.blitter) {
+        if (xrOn) {
+            this.vr!.render(this.renderer, xrTarget, xrMode, this.current ? (this.current.mesh.material as ShaderMaterial) : null, {
+                scene: this.scene,
+                camera: this.camera,
+                width: this.bufferSize.width,
+                height: this.bufferSize.height,
+            });
+        } else if (this.screenTarget && this.blitter) {
             this.renderer.setRenderTarget(this.screenTarget);
             this.renderer.clear();
             this.renderer.render(this.scene, this.camera);
@@ -1553,12 +2081,15 @@ export class ShaderAmp {
             this.renderer.clear();
             this.renderer.render(this.scene, this.camera);
         }
-        this.foreground?.render(this.renderer, this.camera, this.outputSize);
-        this.renderHud();
+        if (!xrOn) {
+            this.foreground?.render(this.renderer, this.camera, this.outputSize);
+            this.renderHud();
+        }
         if (this.adaptive) this.probeGpu();
 
         // 7. bookkeeping
         this.mouse?.endFrame();
+        if (this.joystickService) this.joystickMapper.endFrame();
         if (!timeGated) this.shared.iFrame.value += 1;
 
         // 8. next frame (rAF of the window owning the canvas)

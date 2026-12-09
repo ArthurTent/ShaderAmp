@@ -7,7 +7,7 @@ import {
     Vector4,
 } from "three";
 import type { ShaderTransitionSpec } from "@src/helpers/types";
-import { TransitionEffect, TRANSITION_EFFECT_CONFIGS } from "@src/helpers/ShaderTransitionPass";
+import { TransitionEffect, TRANSITION_EFFECT_CONFIGS, resolveTransitionEffect } from "@src/helpers/ShaderTransitionPass";
 import { injectGamepadUniform } from "@src/helpers/gamepadUniform";
 import { glitchTransitionMode } from "@src/helpers/glitchModes";
 import type { SamplerConfig } from "./types";
@@ -19,7 +19,13 @@ export function sceneTransitionEffectFor(spec: ShaderTransitionSpec | undefined)
     const cfg = Object.values(TRANSITION_EFFECT_CONFIGS).find(
         (c) => c.name === spec.effect && c.effect !== TransitionEffect.CustomShader
     );
-    return cfg?.effect;
+    if (cfg) return cfg.effect;
+    // Scene Transition nodes store enum keys ('Datamosh', 'FadeSmooth', ...; see
+    // SCENE_TRANSITION_OPTIONS), not display names ("Datamosh Melt"), so resolve those
+    // and transition ids too. 'random' / unknown values stay undefined.
+    const byKey = (TransitionEffect as unknown as Record<string, unknown>)[spec.effect];
+    const effect = typeof byKey === "number" ? (byKey as TransitionEffect) : resolveTransitionEffect(spec.effect);
+    return effect != null && effect !== TransitionEffect.CustomShader ? effect : undefined;
 }
 
 export function channelMediaTime(tex: any): number | null {

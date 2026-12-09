@@ -3,20 +3,59 @@
   "version": "0.1.0",
   "description": "Audio-reactive Shadertoy-style shader visualizer for any website. Feed it an <audio>/<video> element.",
   "license": "MIT",
+  "author": "Arthur Tent",
+  "homepage": "https://github.com/ArthurTent/ShaderAmp/tree/main/packages/web#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ArthurTent/ShaderAmp.git",
+    "directory": "packages/web"
+  },
+  "bugs": {
+    "url": "https://github.com/ArthurTent/ShaderAmp/issues"
+  },
+  "keywords": [
+    "shader",
+    "shadertoy",
+    "glsl",
+    "webgl",
+    "three",
+    "audio",
+    "audio-visualizer",
+    "music",
+    "visualizer",
+    "vj"
+  ],
   "type": "module",
   "main": "./dist/shaderamp.cjs",
   "module": "./dist/shaderamp.js",
   "types": "./dist/types/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "react": [
+        "./dist/types/react/index.d.ts"
+      ]
+    }
+  },
   "exports": {
     ".": {
-      "types": "./dist/types/index.d.ts",
-      "import": "./dist/shaderamp.js",
-      "require": "./dist/shaderamp.cjs"
+      "import": {
+        "types": "./dist/types/index.d.ts",
+        "default": "./dist/shaderamp.js"
+      },
+      "require": {
+        "types": "./dist/types/index.d.cts",
+        "default": "./dist/shaderamp.cjs"
+      }
     },
     "./react": {
-      "types": "./dist/types/react/index.d.ts",
-      "import": "./dist/react.js",
-      "require": "./dist/react.cjs"
+      "import": {
+        "types": "./dist/types/react/index.d.ts",
+        "default": "./dist/react.js"
+      },
+      "require": {
+        "types": "./dist/types/react/index.d.cts",
+        "default": "./dist/react.cjs"
+      }
     },
     "./assets/*": "./assets/*"
   },
@@ -27,13 +66,16 @@
     "LICENSE"
   ],
   "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  },
   "dependencies": {
     "jszip": "^3.10.2"
   },
   "scripts": {
     "assets": "node scripts/copy-assets.mjs",
     "dev": "npm run assets && vite --open /demo/index.html",
-    "build": "npm run assets && vite build && tsc -p tsconfig.build.json",
+    "build": "npm run assets && vite build && tsc -p tsconfig.build.json && node scripts/cts-types.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "prepublishOnly": "npm run typecheck && npm test && npm run build"
