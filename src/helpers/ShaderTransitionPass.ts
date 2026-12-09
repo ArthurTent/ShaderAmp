@@ -487,6 +487,34 @@ export const SIMPLE_TRANSITION_LIST: readonly SimpleTransitionItem[] = [
     { index: 30, id: "blinds_slats", name: "Venetian Blinds", shortName: "Blinds", category: "Demoscene", defaultBeats: 1.5, effect: TransitionEffect.BlindsSlats },
 ];
 
+export const TRANSITION_CATEGORIES: readonly Exclude<TransitionCategory, "Custom">[] = [
+    "Core",
+    "Hollywood",
+    "Music Video",
+    "Demoscene",
+];
+
+/** Built-in transitions selectable for the random pool (Hard Cut has no effect and is excluded). */
+export const POOL_TRANSITIONS: readonly (SimpleTransitionItem & { effect: TransitionEffect })[] =
+    SIMPLE_TRANSITION_LIST.filter(
+        (t): t is SimpleTransitionItem & { effect: TransitionEffect } =>
+            t.effect !== null && BUILTIN_TRANSITION_EFFECTS.includes(t.effect)
+    );
+
+/**
+ * Normalise a stored random-transition pool: keep valid built-in effect ids, drop duplicates.
+ * null / non-array -> null (= all built-in transitions). An empty array stays empty.
+ */
+export function normalizeTransitionPool(value: unknown): TransitionEffect[] | null {
+    if (!Array.isArray(value)) return null;
+    const out: TransitionEffect[] = [];
+    for (const v of value) {
+        const n = typeof v === "number" ? v : Number(v);
+        if (Number.isInteger(n) && BUILTIN_TRANSITION_EFFECTS.includes(n) && !out.includes(n)) out.push(n);
+    }
+    return out;
+}
+
 const TRANSITION_BY_ID = new Map<string, SimpleTransitionItem>(
     SIMPLE_TRANSITION_LIST.map((item) => [item.id, item])
 );
@@ -1023,6 +1051,7 @@ export class ShaderTransitionPass {
     private fromMesh: Mesh;
     private toMesh: Mesh;
     private lastRandomEffect: TransitionEffect | null = null;
+    private randomPool: TransitionEffect[] | null = null;
     private fromCapturedThisTransition = false;
 
     constructor(width: number, height: number, audioTexture?: Texture) {
@@ -1103,9 +1132,25 @@ export class ShaderTransitionPass {
         this.sharedUniforms.uTransitionType.value = type;
     }
 
+    /** Restrict random picks to these effects (null = all built-ins, [] = Smooth Dissolve only). */
+    public setRandomPool(pool: readonly TransitionEffect[] | null): void {
+        this.randomPool = pool ? [...pool] : null;
+    }
+
+    /** Number of effects the random pick can choose from (an empty pool still yields one: FadeSmooth). */
+    public getRandomPoolSize(): number {
+        return Math.max(1, (this.randomPool ?? BUILTIN_TRANSITION_EFFECTS).length);
+    }
+
     public pickRandomTransition(): TransitionEffect {
-        const pool = BUILTIN_TRANSITION_EFFECTS.filter((e) => e !== this.lastRandomEffect);
-        const chosen = pool[Math.floor(Math.random() * pool.length)];
+        const source = this.randomPool ?? BUILTIN_TRANSITION_EFFECTS;
+        let chosen: TransitionEffect;
+        if (source.length === 0) {
+            chosen = TransitionEffect.FadeSmooth;
+        } else {
+            const pool = source.length > 1 ? source.filter((e) => e !== this.lastRandomEffect) : source;
+            chosen = pool[Math.floor(Math.random() * pool.length)];
+        }
         this.lastRandomEffect = chosen;
         this.setTransitionType(chosen);
         return chosen;

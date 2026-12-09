@@ -9,7 +9,7 @@ import { getTabMappings, waitForTabMapping } from '@src/helpers/tabMappingServic
 import { parseRenderTarget } from '@src/helpers/renderTarget';
 import { AnalyzerMesh } from './AnalyzerMesh';
 import { useChromeStorageLocal } from '@eamonwoortman/use-chrome-storage';
-import { SETTINGS_SPEEDDIVIDER, SETTINGS_VOLUME_AMPLIFIER, SETTINGS_WEBCAM, SETTINGS_WEBCAM_AUDIO, STATE_CURRENT_SHADER, STATE_SHADERNAME, STATE_SHOWSHADERCREDITS, SETTINGS_SHOW_TAB_TITLE, SETTINGS_SHOW_FPS, SETTINGS_RANDOMIZE_BEAT, SETTINGS_RANDOMIZE_BEAT_INTERVAL, SETTINGS_SHADER_FADE, SETTINGS_RENDER_SCALE, SETTINGS_VR_RENDER_SCALE, SETTINGS_VR_ENABLED, SETTINGS_DISPLAY_CAPTURE, SETTINGS_MIDI_ENABLED, SETTINGS_JOYSTICK_ENABLED, SETTINGS_DEBUG_LOGGING, SETTINGS_EQ_GAINS, SETTINGS_EQ_APPLY_TO_OUTPUT, SETTINGS_SOUND_BUFFER, STATE_SCENE_PLAYING, SETTINGS_TRACK_SYNC, STATE_OVERLAY, STATE_GLITCH } from '@src/storage/storageConstants';
+import { SETTINGS_SPEEDDIVIDER, SETTINGS_VOLUME_AMPLIFIER, SETTINGS_WEBCAM, SETTINGS_WEBCAM_AUDIO, STATE_CURRENT_SHADER, STATE_SHADERNAME, STATE_SHOWSHADERCREDITS, SETTINGS_SHOW_TAB_TITLE, SETTINGS_SHOW_FPS, SETTINGS_RANDOMIZE_BEAT, SETTINGS_RANDOMIZE_BEAT_INTERVAL, SETTINGS_SHADER_FADE, SETTINGS_TRANSITION_POOL, SETTINGS_RENDER_SCALE, SETTINGS_VR_RENDER_SCALE, SETTINGS_VR_ENABLED, SETTINGS_DISPLAY_CAPTURE, SETTINGS_MIDI_ENABLED, SETTINGS_JOYSTICK_ENABLED, SETTINGS_DEBUG_LOGGING, SETTINGS_EQ_GAINS, SETTINGS_EQ_APPLY_TO_OUTPUT, SETTINGS_SOUND_BUFFER, STATE_SCENE_PLAYING, SETTINGS_TRACK_SYNC, STATE_OVERLAY, STATE_GLITCH } from '@src/storage/storageConstants';
 import { initDebugCache, updateDebugCache, logger } from '@src/helpers/logger';
 import "../css/app.css";
 import css from "./styles.module.css";
@@ -156,6 +156,7 @@ const App: React.FC = () => {
     const [randomizeBeat] = useChromeStorageLocal(SETTINGS_RANDOMIZE_BEAT, false);
     const [randomizeBeatInterval] = useChromeStorageLocal(SETTINGS_RANDOMIZE_BEAT_INTERVAL, 4);
     const [shaderFade] = useChromeStorageLocal(SETTINGS_SHADER_FADE, true);
+    const [transitionPool] = useChromeStorageLocal<number[] | null>(SETTINGS_TRANSITION_POOL, null);
     const [renderScale] = useChromeStorageLocal(SETTINGS_RENDER_SCALE, 0.5);
     const [vrRenderScale] = useChromeStorageLocal(SETTINGS_VR_RENDER_SCALE, 1.0);
     const [vrEnabled] = useChromeStorageLocal(SETTINGS_VR_ENABLED, true);
@@ -670,6 +671,7 @@ const App: React.FC = () => {
                 randomizeBeat={randomizeBeat}
                 randomizeBeatInterval={randomizeBeatInterval}
                 shaderFade={shaderFade}
+                transitionPool={transitionPool}
                 renderScale={effectiveRenderScale}
                 soundBufferEnabled={soundBufferEnabled}
                 onShaderChangeRequested={handleShaderChangeRequested}

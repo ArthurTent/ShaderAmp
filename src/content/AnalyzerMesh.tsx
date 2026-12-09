@@ -26,7 +26,7 @@ import {
 } from "three";
 import { fetchFragmentShader, getShaderLoadIdentity } from "@src/helpers/shaderActions";
 import { getEditedShader } from "@src/helpers/shaderStorage";
-import { DECR_TIME, INCR_TIME, RESET_TIME, SET_TIME, MEDIA_CONTROL, GLITCH_PREVIEW } from "@src/helpers/constants";
+import { DECR_TIME, INCR_TIME, RESET_TIME, SET_TIME, MEDIA_CONTROL, GLITCH_PREVIEW, TRANSITION_PREVIEW, NEXT_SHADER } from "@src/helpers/constants";
 import { interpolatePosition, isSampleUsable, stepSyncedClock } from "@src/helpers/trackSync";
 import { wrapTime, wrappedDiff } from "@src/helpers/videoSync";
 import { SoundShaderEngine, SoundChannelResolver, ShaderTimeSample } from "./soundShaderEngine";
@@ -40,7 +40,7 @@ import { hasMainVR, injectRuntimeWrappers, VR_VERTEX_SHADER, CINEMA_ASPECT, cine
 import { resizeRenderTargetPreserving } from "./renderTargetResize";
 import { smoothFrameRate } from "@src/helpers/frameRate";
 import { createGamepadUniformValue, fillGamepadUniform, readFirstGamepad } from "@src/helpers/gamepadUniform";
-import { ShaderTransitionPass, TransitionEffect, TRANSITION_EFFECT_CONFIGS, BUILTIN_TRANSITION_EFFECTS } from "@src/helpers/ShaderTransitionPass";
+import { ShaderTransitionPass, TransitionEffect, TRANSITION_EFFECT_CONFIGS, BUILTIN_TRANSITION_EFFECTS, normalizeTransitionPool } from "@src/helpers/ShaderTransitionPass";
 import { ShaderGlitchPass, DEFAULT_GLITCH_PERCENTAGE } from "@src/helpers/ShaderGlitchPass";
 import { glitchTransitionMode } from "@src/helpers/glitchModes";
 import { GlitchRuntime } from "./analyzer/glitchRuntime";
@@ -117,6 +117,7 @@ export const AnalyzerMesh = ({
     transitionEffect,
     transitionDuration = 2.0,
     customTransitionShader,
+    transitionPool = null,
     renderScale = 1.0,
     soundBufferEnabled = true,
     applyShaderAmpGlitchLayer,
@@ -193,11 +194,33 @@ export const AnalyzerMesh = ({
         glitchRuntime.setSceneState(glitchSceneState);
     }, [glitchRuntime, glitchSceneState]);
 
+    // One-shot transition requested from the options page (▶ in the Transitions tab).
+    // Expires so a preview that did not lead to a shader switch cannot hijack a later one.
+    const previewTransitionRef = useRef<{ effect: TransitionEffect; at: number } | null>(null);
+    const PREVIEW_TRANSITION_TTL_MS = 5000;
+    const pendingPreviewTransition = (): TransitionEffect | null => {
+        const p = previewTransitionRef.current;
+        if (!p) return null;
+        if (performance.now() - p.at > PREVIEW_TRANSITION_TTL_MS) {
+            previewTransitionRef.current = null;
+            return null;
+        }
+        return p.effect;
+    };
+
     useEffect(() => {
         const handler = (msg: any) => {
             if (msg?.command === GLITCH_PREVIEW && typeof msg.modeId === "number") {
                 console.log(`[GLITCH][EVENT] Preview requested for mode #${msg.modeId}`);
                 glitchRuntime.preview(msg.modeId);
+            } else if (
+                msg?.command === TRANSITION_PREVIEW &&
+                typeof msg.effect === "number" &&
+                BUILTIN_TRANSITION_EFFECTS.includes(msg.effect)
+            ) {
+                console.log(`[TRANSITION][EVENT] Preview requested for effect #${msg.effect}`);
+                previewTransitionRef.current = { effect: msg.effect, at: performance.now() };
+                browser.runtime.sendMessage({ command: NEXT_SHADER }).catch(() => {});
             }
         };
         browser.runtime.onMessage.addListener(handler);
@@ -413,6 +436,7 @@ export const AnalyzerMesh = ({
             const pass = new ShaderTransitionPass(w, h, threePropsRef.current?.tuniform?.iAudioData?.value);
             transitionPassRef.current = pass;
             if (customTransitionShader) pass.setCustomTransitionShader(customTransitionShader);
+            pass.setRandomPool(normalizeTransitionPool(transitionPool));
             console.log(`[TRANSITION][INIT] Created ShaderTransitionPass (${w}x${h}, builtinEffects=${BUILTIN_TRANSITION_EFFECTS.length})`);
             ShaderTransitionPass.precompileShaders(gl, camera, [pass.activeMaterial], undefined, undefined, "BuiltinTransitionShader");
         } else {
@@ -450,6 +474,12 @@ export const AnalyzerMesh = ({
             glitchPassRef.current.material.uniforms.iAudioData.value = audioTex;
         }
     }, [threePropsReady]);
+
+    useEffect(() => {
+        const pool = normalizeTransitionPool(transitionPool);
+        transitionPassRef.current?.setRandomPool(pool);
+        console.log(`[TRANSITION][CONFIG] Random pool: ${pool === null ? "all" : `${pool.length} effects`}`);
+    }, [transitionPool]);
 
     useEffect(() => {
         if (customTransitionShader && transitionPassRef.current) {
@@ -668,11 +698,18 @@ export const AnalyzerMesh = ({
         let glitchMode = glitchTransitionMode(currentShader?.transition?.effect);
         const rollGlitch = () =>
             (forceGlitch || (glitchRuntime.getSettings().inTransitions && effectiveGlitchPct > 0)) &&
-            Math.random() < 1 / (BUILTIN_TRANSITION_EFFECTS.length + 1);
+            Math.random() < 1 / (pass.getRandomPoolSize() + 1);
         let chosen: TransitionEffect = TransitionEffect.CustomShader;
         let source = "customShader";
+        const preview = pendingPreviewTransition();
+        previewTransitionRef.current = null;
 
-        if (sceneEffect !== undefined) {
+        if (preview !== null) {
+            pass.setTransitionType(preview);
+            chosen = preview;
+            glitchMode = undefined;
+            source = "preview";
+        } else if (sceneEffect !== undefined) {
             pass.setTransitionType(sceneEffect);
             chosen = sceneEffect;
             source = `scene(${currentShader?.transition?.effect})`;
@@ -1195,11 +1232,13 @@ export const AnalyzerMesh = ({
         let cancelled = false;
         const currentShader = shaderObjectRef.current;
         const sceneTransition = currentShader?.transition;
-        const fadeRequested = forceTransitions
-            ? sceneTransition?.effect !== "cut"
-            : sceneTransition
-            ? sceneTransition.effect !== "cut"
-            : shaderFade;
+        const fadeRequested =
+            pendingPreviewTransition() !== null ||
+            (forceTransitions
+                ? sceneTransition?.effect !== "cut"
+                : sceneTransition
+                ? sceneTransition.effect !== "cut"
+                : shaderFade);
 
         const hasOutgoing = Boolean(
             (loadedShaderName && loadedShaderIdentity !== shaderLoadIdentity) ||

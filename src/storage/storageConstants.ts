@@ -73,6 +73,8 @@ export const SETTINGS_GLITCH_POOL = 'settings.glitchPool';
 export const SETTINGS_GLITCH_INTENSITY = 'settings.glitchIntensity';
 /** When true, "random" shader transitions may also pick a glitch transition. */
 export const SETTINGS_GLITCH_IN_TRANSITIONS = 'settings.glitchInTransitions';
+/** number[] of TransitionEffect ids the random shader transition may pick; null/undefined = all. */
+export const SETTINGS_TRANSITION_POOL = 'settings.transitionPool';
 
 // MIDI settings
 export const SETTINGS_MIDI_ENABLED = 'settings.midiEnabled';
