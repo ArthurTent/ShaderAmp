@@ -59,18 +59,21 @@ const catalog = {
 rmSync(assetsDir, { recursive: true, force: true });
 mkdirSync(assetsDir, { recursive: true });
 cpSync(shadersSrc, path.join(assetsDir, 'shaders'), { recursive: true });
-cpSync(imagesSrc, path.join(assetsDir, 'images'), { recursive: true });
+// images/preview holds the extension's shader-list thumbnails (~8 MB); the library never
+// loads them, so keep them out of the npm package.
+const previewDir = path.join(imagesSrc, 'preview');
+cpSync(imagesSrc, path.join(assetsDir, 'images'), {
+    recursive: true,
+    filter: (src) => src !== previewDir && !src.startsWith(previewDir + path.sep),
+});
 
 // Keep dist/shaders/list.json in sync with the extension's own build step.
 writeFileSync(path.join(shadersSrc, 'list.json'), JSON.stringify(catalog, null, 2));
 
-// Drop unsupported entries (cubemap passes / sound shaders)
-const before = catalog.shaders.length;
-catalog.shaders = catalog.shaders.filter(
-    (s) => !s.metaData?.cubemapPasses && !s.metaData?.soundShader,
-);
+// The library renders everything the extension bundles (buffers, cubemap/volume passes,
+// sound shaders), so the catalog is the extension's list minus `hidden` entries.
 writeFileSync(path.join(assetsDir, 'shaders/list.json'), JSON.stringify(catalog, null, 2));
-console.log(`Catalog: ${catalog.shaders.length} entries (dropped ${before - catalog.shaders.length})`);
+console.log(`Catalog: ${catalog.shaders.length} entries`);
 
 const lines = catalog.shaders.map((s) => {
     const m = s.metaData ?? {};

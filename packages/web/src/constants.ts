@@ -4,6 +4,8 @@ export const DEFAULT_ASSET_BASE_URL = `https://cdn.jsdelivr.net/npm/shaderamp@${
 export const DEFAULT_SHADER = '3DAudioVisualizerNumber2.frag';
 
 export const FFT_TEXTURE_WIDTH = 512;
+/** Default `metaData.fftSize`: the iAudioData texture is fftSize/2 wide (extension: analyzer/constants.ts). */
+export const DEFAULT_FFT_SIZE = 1024;
 export const ANALYSER_FFT_SIZE = 2048;
 export const KEYBOARD_TEXTURE_WIDTH = 256;
 export const KEYBOARD_TEXTURE_HEIGHT = 5; // Shadertoy layout incl. press/release time rows

@@ -1,3 +1,6 @@
+import type { RandomizeOptions } from './scene/Randomizer';
+import type { GlitchOptions } from './render/glitch/GlitchLayer';
+import type { TransitionOptions } from './render/transitions/TransitionController';
 // Types copied from ShaderAmp/src/helpers/types.ts (see plan §0).
 
 export type TextureSampler = {
@@ -13,6 +16,10 @@ export type ShaderMetaData = {
     url: string;
     license: string;
     licenseURL?: string;
+    /** Shadertoy imports: license identifier (e.g. "CC-BY-NC-SA-4.0"). */
+    licenseId?: string;
+    /** Shadertoy imports: "No AI" | "AI assisted" | "Mostly AI", as declared by the author. */
+    aiDisclosure?: string;
 
     shaderSpeed: number;
     description?: string;
@@ -31,7 +38,10 @@ export type ShaderMetaData = {
     iChannel3Type?: 'texture' | 'cubemap' | 'video' | 'volume' | 'keyboard';
     video?: string;
     usesWebcam?: boolean;
+    /** FFT size; iAudioData is fftSize/2 wide (default 1024). */
     fftSize?: number;
+    /** Lowest render scale (0..1) this shader runs at, e.g. 1 for fixed-size buffer layouts. */
+    minRenderScale?: number;
     useMidi?: boolean;
 
     customUniforms?: ShaderUniform[];
@@ -97,7 +107,19 @@ export type ShaderObject = {
     inlineCode?: string;
     inlineBuffers?: { [filename: string]: string };
     inlineSound?: string;
+    /** Transition requested for switching TO this shader (scene Transition node); overrides the default for one switch. */
+    transition?: ShaderTransitionSpec;
 };
+
+/**
+ * Scene transition effect names: 'random' = random built-in effect, 'cut' = no transition,
+ * 'glitch' = crossfade through a mode from the glitch pool, `glitch:<id>` = through that mode;
+ * the rest match TRANSITION_EFFECT_CONFIGS names.
+ */
+export type SceneTransitionEffect =
+    | 'random' | 'cut' | 'FadeSmooth' | 'SlowShutter' | 'Datamosh' | 'WhipPan' | 'GlitchCut' | 'FilmFlash'
+    | 'glitch' | `glitch:${number}`;
+export type ShaderTransitionSpec = { effect: SceneTransitionEffect; durationSeconds?: number };
 
 export type ShaderCatalog = {
     shaders: ShaderObject[];
@@ -155,7 +177,7 @@ export type SceneCondition =
 
 export type SceneNode = {
     id: string;
-    type: 'start' | 'scene' | 'uniform' | 'condition' | 'overlay';
+    type: 'start' | 'scene' | 'uniform' | 'condition' | 'overlay' | 'transition' | 'glitch';
     position: { x: number; y: number };
     data: {
         label?: string;
@@ -166,8 +188,28 @@ export type SceneNode = {
         overlayAction?: 'show' | 'hide';
         overlayOpacity?: number;
         overlayBlendMode?: 'additive' | 'normal';
+        /** Transition nodes: effect + length used for the next shader switch. */
+        transitionEffect?: SceneTransitionEffect;
+        transitionDuration?: number;
+        /** Glitch nodes: what happens to the glitch layer from here on. */
+        glitchAction?: GlitchNodeAction;
+        glitchModeId?: number;
+        glitchCategory?: GlitchNodeCategory;
+        glitchIntensity?: number;
     };
 };
+
+/** 'auto' = audio-driven bursts, 'lock' = hold one mode, 'off' = none, 'release' = back to user settings. */
+export type GlitchNodeAction = 'auto' | 'lock' | 'off' | 'release';
+export type GlitchNodeCategory = 'pool' | 'all' | 'tears' | 'camera' | 'color' | 'geometry' | 'stage';
+
+/** Glitch override from the scene player. null = options/user settings apply. */
+export type GlitchSceneState = {
+    auto: boolean;
+    lockedMode: number | null;
+    pool: number[] | null;
+    intensity?: number;
+} | null;
 
 export type OverlayBlendMode = 'additive' | 'normal';
 export type OverlayState = { shader: ShaderObject; opacity: number; blendMode: OverlayBlendMode };
@@ -262,7 +304,15 @@ export type MidiTarget =
     | 'sceneTogglePause'
     | `playScene:${string}`
     | `overlay:${string}`
-    | 'overlayHide';
+    | 'overlayHide'
+    | 'toggleGlitch'
+    | 'glitchIntensity'
+    | 'glitchTier'
+    | 'glitchTrigger'
+    | 'glitchSelect'
+    | 'glitchLockSelected'
+    | 'glitchUnlock'
+    | `glitchMode:${number}`;
 
 export type MidiMappingSource = {
     type: 'cc' | 'noteon';
@@ -286,6 +336,56 @@ export type MidiMapping = {
 };
 
 export type MidiMappings = MidiMapping[];
+
+/** Joystick mapping target: same actions as MIDI, plus mouse emulation. */
+export type JoystickTarget =
+    | 'prevShader'
+    | 'nextShader'
+    | 'resetTime'
+    | 'randomizeBeat'
+    | 'toggleShaderFade'
+    | 'speedDivider'
+    | 'volumeAmplifier'
+    | 'fftInject'
+    | 'mouseX'
+    | 'mouseY'
+    | 'mouseButton'
+    | `uniform:${string}`
+    | `selectShader:${string}`
+    | 'sceneStop'
+    | 'sceneTogglePause'
+    | `playScene:${string}`
+    | `overlay:${string}`
+    | 'overlayHide'
+    | 'toggleGlitch'
+    | 'glitchIntensity'
+    | 'glitchTier'
+    | 'glitchTrigger'
+    | 'glitchSelect'
+    | 'glitchLockSelected'
+    | 'glitchUnlock'
+    | `glitchMode:${number}`;
+
+export type JoystickMappingSource = {
+    type: 'axis' | 'button';
+    gamepadIndex: number;
+    index: number;
+    gamepadId?: string;
+};
+
+export type JoystickMapping = {
+    id: string;
+    label?: string;
+    source: JoystickMappingSource;
+    target: JoystickTarget;
+    min: number;
+    max: number;
+    buttonMode?: 'toggle' | 'momentary';
+    overlayOpacity?: number;
+    overlayBlendMode?: OverlayBlendMode;
+};
+
+export type JoystickMappings = JoystickMapping[];
 
 export type MidiEventType = 'noteon' | 'noteoff' | 'cc';
 
@@ -375,6 +475,11 @@ export interface ShaderAmpOptions {
      */
     eqGains?: number[];
     /**
+     * Also apply the EQ (and `volumeAmplifier`) to the audible output of sources
+     * routed to the speakers. Extension: `settings.eqApplyToOutput`. Default false.
+     */
+    eqApplyToOutput?: boolean;
+    /**
      * Run a shader's sound pass (`metaData.soundShader` / `inlineSound`,
      * Shadertoy "Sound" tab) on the GPU. Its output feeds the analyser.
      * Extension: `settings.soundBuffer`. Default `true`.
@@ -393,7 +498,50 @@ export interface ShaderAmpOptions {
      * Default `false`.
      */
     videoFollowTime?: boolean;
+    /**
+     * Shader-switch transitions using the extension's transition library (31 effects,
+     * random pool, custom transition shader). `true` = random built-in effect, 2 s.
+     * Unset/`false` = the simple opacity crossfade configured by `fade`. `fade: false`
+     * disables switch effects either way; a scene Transition node or
+     * `loadShader(x, { transition })` still applies. Extension: `settings.shaderFade`
+     * + `transitionPool`.
+     */
+    transition?: boolean | TransitionOptions;
+    /**
+     * The extension's glitch layer: 51 audio-reactive glitch modes in tiers, random
+     * bursts from a pool, intensity, glitch transitions. `true` = defaults (auto bursts,
+     * random tier, intensity 0.22). Unset/`false` = no automatic bursts; scene Glitch
+     * nodes, `triggerGlitch()`/`lockGlitch()` and MIDI glitch targets still work.
+     * Extension: `applyShaderAmpGlitchLayer`, `shaderAmpGlitchSize`, `settings.glitch*`.
+     */
+    glitch?: boolean | GlitchOptions;
+    /**
+     * Switch to a random shader on a timer and/or every N beat frames. `true` = every
+     * 5 ± 1 s (extension defaults). Paused while a scene plays. Extension:
+     * `settings.randomizeShaders`, `randomizeTime`, `randomizeVariation`, `randomizeBeat`,
+     * `randomizeBeatInterval`.
+     */
+    randomize?: boolean | RandomizeOptions;
+    /**
+     * Per-shader user flags keyed by shader name (or scene-package ref), same shape as the
+     * extension's `settings.shaderOptions`: `isHidden` removes a shader from
+     * next/prev/random; `isOverlay` marks it as an overlay shader (see `isOverlayShader`).
+     */
+    shaderOptions?: ShaderOptions;
+    /**
+     * Gamepad input: fills the `iJoystick` texture and runs joystick mappings
+     * (extension format: axes/buttons → shader nav, uniforms, mouse, overlays,
+     * scenes, glitch). `iGamepad` is filled regardless. Extension:
+     * `settings.joystickEnabled`, `joystickMappings`.
+     */
+    joystick?: boolean | { mappings?: JoystickMappings };
+    /** Framebuffer scale for WebXR sessions (extension: settings.vrRenderScale). Default 1. */
+    vrRenderScale?: number;
 }
+
+/** Extension `ShaderOption` (settings.shaderOptions[key]). */
+export type ShaderOption = { isHidden?: boolean; isOverlay?: boolean };
+export type ShaderOptions = { [key: string]: ShaderOption };
 
 /** Options that `ShaderAmp.setOptions()` can change at runtime. */
 export type LiveOptions = Partial<
@@ -410,10 +558,16 @@ export type LiveOptions = Partial<
         | 'showCredits'
         | 'showFps'
         | 'eqGains'
+        | 'eqApplyToOutput'
         | 'soundBuffer'
         | 'soundOutput'
         | 'waitForAudio'
         | 'videoFollowTime'
+        | 'transition'
+        | 'glitch'
+        | 'vrRenderScale'
+        | 'randomize'
+        | 'shaderOptions'
     >
 >;
 
@@ -454,4 +608,8 @@ export interface ShaderAmpEvents {
      */
     clock: { time: number; iTime: number; iAmplifiedTime: number; level: number; gateOpened: boolean };
     midievent: MidiEvent;
+    /** An immersive WebXR session started (enterVR). */
+    vrenter: void;
+    /** The immersive session ended (exitVR, headset button, or destroy). */
+    vrexit: void;
 }

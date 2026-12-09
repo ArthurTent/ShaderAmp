@@ -279,4 +279,25 @@ describe('AudioInput', () => {
         expect(filters[2].gain.value).toBe(0);
         a.dispose();
     });
+
+    it('eqApplyToOutput routes the audible branch through the EQ chain and back', () => {
+        setup();
+        const el = document.createElement('audio');
+        el.src = 'http://localhost:3000/eq.mp3';
+        const ai = new AudioInput({ volumeAmplifier: 1, eqApplyToOutput: true });
+        ai.setSource(el);
+        const ctx = ctxOf(ai);
+        const src = (ai as any).sourceNode as FakeNode;
+        const filters = (ai as any).eqFilters as FakeNode[];
+        const last = filters[filters.length - 1];
+        expect(last.connections).toContain(ctx.destination);
+        expect(src.connections).not.toContain(ctx.destination);
+        ai.setEqApplyToOutput(false);
+        expect(last.connections).not.toContain(ctx.destination);
+        expect(src.connections).toContain(ctx.destination);
+        ai.setEqApplyToOutput(true);
+        ai.dispose();
+        // teardown restores the direct edge so the element keeps playing
+        expect(src.connections).toContain(ctx.destination);
+    });
 });

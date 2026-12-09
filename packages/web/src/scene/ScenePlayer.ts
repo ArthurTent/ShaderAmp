@@ -1,4 +1,5 @@
 import type {
+    GlitchSceneState,
     OverlayBlendMode,
     OverlayState,
     SceneCondition,
@@ -7,7 +8,10 @@ import type {
     SceneNode,
     ScenePlayMode,
     ShaderObject,
+    ShaderTransitionSpec,
 } from '../types';
+import { buildTransitionSpec } from './sceneTransition';
+import { buildGlitchSceneState } from '../render/glitch/glitchModes';
 
 export type SceneClock = {
     /** Displayed shader time in seconds ('auto' timeSource). */
@@ -37,6 +41,8 @@ export interface ScenePlayerHooks {
     setOverlay: (state: OverlayState | null) => void;
     /** Rewind the shader clock (playMode 'reset'). */
     resetShaderClock: () => void;
+    /** Apply/clear the scene's glitch override (null = options/user settings apply). */
+    setGlitch?: (state: GlitchSceneState) => void;
     /** Called whenever a node is entered (for 'scenenode' events). */
     onEnterNode?: (scene: SceneGraph, node: SceneNode) => void;
     /** Called when play state flips (for 'scenechange' events). */
@@ -62,8 +68,14 @@ export class ScenePlayer {
     private conditionResolvedOnce = false;
     private audioAboveSince: number | null = null;
     private clockPaused = false;
+    /** Extension STATE_SCENE_HOLD: freezes only the graph (the shader clock keeps running). */
+    private sceneHold = false;
     private lastActivatedShaderName: string | null = null;
     private desiredOverlay: OverlayState | null = null;
+    private desiredGlitch: GlitchSceneState = null;
+    private lastGlitchJson = 'null';
+    /** Set by a Transition node; applies to the next scene shader switch only. */
+    private pendingTransition: ShaderTransitionSpec | null = null;
     private manualOverlay: { ref: string; state: OverlayState } | null = null;
     private queue: Promise<void> = Promise.resolve();
 
@@ -109,6 +121,10 @@ export class ScenePlayer {
         return this.clockPaused;
     }
 
+    get held(): boolean {
+        return this.sceneHold;
+    }
+
     get currentNode(): SceneNode | null {
         const scene = this.activeScene;
         return scene?.nodes.find((n) => n.id === this.currentNodeId) ?? null;
@@ -133,6 +149,7 @@ export class ScenePlayer {
             if (!scene) return;
             if (typeof sceneIdOrGraph !== 'string') this.addScene(scene);
             this.clockPaused = false;
+            this.sceneHold = false;
             const restartSame = this.isPlaying && this.activeSceneId === scene.id;
             this.activeSceneId = scene.id;
             this.isPlaying = true;
@@ -153,14 +170,17 @@ export class ScenePlayer {
             this.activeSceneId = null;
             this.currentNodeId = null;
             this.clockPaused = false;
+            this.sceneHold = false;
             this.desiredOverlay = null;
+            this.desiredGlitch = null;
+            this.pendingTransition = null;
             this.manualOverlay = null;
-            this.flushOverlay();
+            this.flushLayers();
             this.notifyState();
         });
     }
 
-    /** Freeze/unfreeze the scene graph (the shader clock keeps running). */
+    /** Pause/resume the scene transport: graph and (in ShaderAmp) the shader clock freeze. */
     togglePause(): Promise<void> {
         return this.runExclusive(async () => {
             if (!this.isPlaying) return;
@@ -168,10 +188,18 @@ export class ScenePlayer {
         });
     }
 
+    /** Hold/release the current node: the graph freezes, the shader clock keeps running. */
+    toggleHold(): Promise<void> {
+        return this.runExclusive(async () => {
+            if (!this.isPlaying) return;
+            this.sceneHold = !this.sceneHold;
+        });
+    }
+
     /** Follow the current node's manual edge (or first outgoing edge). */
     manualAdvance(): Promise<void> {
         return this.runExclusive(async () => {
-            if (this.clockPaused || !this.isPlaying || !this.currentNodeId) return;
+            if (this.clockPaused || this.sceneHold || !this.isPlaying || !this.currentNodeId) return;
             const scene = this.activeScene;
             const node = scene?.nodes.find((n) => n.id === this.currentNodeId);
             if (!scene || !node) return;
@@ -193,14 +221,17 @@ export class ScenePlayer {
             this.graphBeatCount = 0;
             this.nodeBeatCount = 0;
             this.audioAboveSince = null;
+            this.pendingTransition = null;
             this.lastActivatedShaderName = this.hooks.currentShaderName() ?? null;
             const scene = this.activeScene;
             const start = scene ? this.getStartNode(scene) : null;
             const firstEdge = scene && start ? scene.edges.find((e) => e.source === start.id) : null;
             if (this.isPlaying && scene && firstEdge) {
                 this.desiredOverlay = null;
+                this.desiredGlitch = null;
                 await this.enterNode(firstEdge.target, scene);
                 await this.evaluateChain(scene, firstEdge.target, time, { enter: true });
+                this.flushLayers();
             }
         });
     }
@@ -229,8 +260,11 @@ export class ScenePlayer {
                     const firstEdge = scene && start ? scene.edges.find((e) => e.source === start.id) : null;
                     if (scene && firstEdge) {
                         this.desiredOverlay = null;
+                        this.desiredGlitch = null;
+                        this.pendingTransition = null;
                         await this.enterNode(firstEdge.target, scene);
                         await this.evaluateChain(scene, firstEdge.target, shaderTime, { enter: true });
+                        this.flushLayers();
                     }
                 }
                 this.lastShaderTime = shaderTime;
@@ -238,7 +272,7 @@ export class ScenePlayer {
                     this.nodeStartShaderTime = shaderTime;
                 }
             }
-            if (this.clockPaused || !this.isPlaying || !this.currentNodeId) return;
+            if (this.clockPaused || this.sceneHold || !this.isPlaying || !this.currentNodeId) return;
             const scene = this.activeScene;
             let node = scene?.nodes.find((n) => n.id === this.currentNodeId);
             if (!scene) return;
@@ -259,8 +293,10 @@ export class ScenePlayer {
                     const virtualEnd = await this.evaluateChain(scene, firstEdge.target, this.lastShaderTime, { enter: false });
                     if (virtualEnd && virtualEnd !== this.currentNodeId) {
                         this.desiredOverlay = null;
+                        this.desiredGlitch = null;
                         await this.enterNode(firstEdge.target, scene);
                         await this.evaluateChain(scene, firstEdge.target, this.lastShaderTime, { enter: true });
+                        this.flushLayers();
                     }
                 }
             }
@@ -269,7 +305,7 @@ export class ScenePlayer {
 
     onBeat(): Promise<void> {
         return this.runExclusive(async () => {
-            if (this.clockPaused || !this.isPlaying || !this.currentNodeId) return;
+            if (this.clockPaused || this.sceneHold || !this.isPlaying || !this.currentNodeId) return;
             const scene = this.activeScene;
             const node = scene?.nodes.find((n) => n.id === this.currentNodeId);
             if (!scene) return;
@@ -291,6 +327,23 @@ export class ScenePlayer {
 
     private flushOverlay(): void {
         this.hooks.setOverlay(this.manualOverlay?.state ?? this.desiredOverlay);
+    }
+
+    private flushGlitch(): void {
+        const json = JSON.stringify(this.desiredGlitch);
+        if (json === this.lastGlitchJson) return;
+        this.lastGlitchJson = json;
+        this.hooks.setGlitch?.(this.desiredGlitch);
+    }
+
+    private flushLayers(): void {
+        this.flushOverlay();
+        this.flushGlitch();
+    }
+
+    /** Current scene glitch override (null = none). */
+    get glitchState(): GlitchSceneState {
+        return this.desiredGlitch;
     }
 
     private buildOverlayState(shaderRef: string, opacity = 1, blendMode: OverlayBlendMode = 'additive'): OverlayState | null {
@@ -351,15 +404,17 @@ export class ScenePlayer {
         }
         this.graphBeatCount = 0;
         this.audioAboveSince = null;
+        this.pendingTransition = null;
         const start = this.getStartNode(scene);
         if (!start) return;
         const firstEdge = scene.edges.find((e) => e.source === start.id);
         if (firstEdge) {
             this.desiredOverlay = null;
+            this.desiredGlitch = null;
             await this.enterNode(firstEdge.target, scene);
             await this.evaluateChain(scene, firstEdge.target, this.lastShaderTime, { enter: true });
         }
-        this.flushOverlay();
+        this.flushLayers();
     }
 
     private async enterNode(nodeId: string, scene: SceneGraph): Promise<void> {
@@ -384,6 +439,11 @@ export class ScenePlayer {
                 if (state) this.desiredOverlay = state;
             }
             this.flushOverlay();
+        } else if (node.type === 'transition') {
+            this.pendingTransition = buildTransitionSpec(node.data.transitionEffect, node.data.transitionDuration);
+        } else if (node.type === 'glitch') {
+            this.desiredGlitch = buildGlitchSceneState(node.data);
+            this.flushGlitch();
         }
     }
 
@@ -394,10 +454,13 @@ export class ScenePlayer {
             console.warn(`[shaderamp] could not resolve scene shader ref ${node.data.shaderRef}`);
             return;
         }
+        // A Transition node in front of this one applies to this switch only.
+        const transition = this.pendingTransition;
+        this.pendingTransition = null;
         await this.applyUniformOverrides(shader.shaderName, node.data.uniformOverrides);
         if (this.lastActivatedShaderName === shader.shaderName) return;
         this.lastActivatedShaderName = shader.shaderName;
-        await this.hooks.activateShader(shader);
+        await this.hooks.activateShader(transition ? { ...shader, transition } : shader);
     }
 
     private async applyUniformNode(node: SceneNode): Promise<void> {

@@ -19,8 +19,10 @@ interface Opts {
     audioContext?: AudioContext;
     volumeAmplifier: number;
     connectToDestination?: boolean;
-    /** dB gains per EQ_FREQUENCIES band; analysed signal only. */
+    /** dB gains per EQ_FREQUENCIES band; analysed signal only unless eqApplyToOutput. */
     eqGains?: number[];
+    /** Route the audible output through the EQ chain too (extension: settings.eqApplyToOutput). */
+    eqApplyToOutput?: boolean;
 }
 
 export class AudioInput {
@@ -39,6 +41,9 @@ export class AudioInput {
     private mediaElementSource = false;
     private mediaEl: HTMLMediaElement | null = null;
     private currentSource: AudioSourceInput = null;
+    private eqApplyToOutput: boolean;
+    /** True while the audible branch runs gain -> EQ -> destination instead of source -> destination. */
+    private eqOnOutput = false;
 
     get source(): AudioSourceInput {
         return this.currentSource;
@@ -54,6 +59,33 @@ export class AudioInput {
         this.volumeAmplifier = opts.volumeAmplifier;
         this.connectToDestination = opts.connectToDestination;
         this.eqGains = [...(opts.eqGains ?? [])];
+        this.eqApplyToOutput = !!opts.eqApplyToOutput;
+    }
+
+    /**
+     * Apply the EQ (and volume amplifier, which sits before it, as in the extension)
+     * to what you hear, not just to the analysed signal. Only affects sources that
+     * are routed to the speakers (media elements, or connectToDestination).
+     */
+    setEqApplyToOutput(on: boolean): void {
+        this.eqApplyToOutput = on;
+        this.routeOutput();
+    }
+
+    private routeOutput(): void {
+        const ctx = this.ctx;
+        const last = this.eqFilters[this.eqFilters.length - 1];
+        if (!ctx || !this.sourceNode || !last || !this.connectedToDestination) return;
+        const want = this.eqApplyToOutput;
+        if (want === this.eqOnOutput) return;
+        if (want) {
+            last.connect(ctx.destination);
+            try { this.sourceNode.disconnect(ctx.destination); } catch { /* edge already gone */ }
+        } else {
+            this.sourceNode.connect(ctx.destination);
+            try { last.disconnect(ctx.destination); } catch { /* edge already gone */ }
+        }
+        this.eqOnOutput = want;
     }
 
     private ensureContext(preferred?: AudioContext): AudioContext {
@@ -125,6 +157,8 @@ export class AudioInput {
             this.connectedToDestination = !!connectToDestination;
             this.mediaElementSource = !!mediaElement;
             this.mediaEl = mediaElement;
+            this.eqOnOutput = false;
+            this.routeOutput();
         }
 
         this.maybeAttachResumeListeners(mediaElement);
@@ -141,6 +175,11 @@ export class AudioInput {
 
     private disconnectSource(): void {
         if (!this.sourceNode) return;
+        // Restore the direct output edge first so a media element keeps playing.
+        if (this.eqOnOutput && this.ctx) {
+            try { this.sourceNode.connect(this.ctx.destination); } catch { /* ignore */ }
+            this.eqOnOutput = false;
+        }
         if (this.gainNode) {
             try {
                 this.sourceNode.disconnect(this.gainNode);
@@ -194,6 +233,11 @@ export class AudioInput {
     }
 
     /** Set the EQ band gains in dB (missing bands = 0). Affects the analysed signal only. */
+    /** Current EQ gains in dB (copy). */
+    getEqGains(): number[] {
+        return [...this.eqGains];
+    }
+
     setEqGains(gains: number[]): void {
         this.eqGains = [...gains];
         this.eqFilters.forEach((f, i) => {

@@ -1,7 +1,10 @@
-// Copied from ShaderAmp/src/helpers/vrShader.ts (see plan §5.7).
+// Wrappers copied from ShaderAmp/src/helpers/vrShader.ts; defines follow
+// src/content/analyzer/shaderCompiler.ts injectShadertoyDefines.
+import { injectGamepadUniform } from '../input/gamepadUniform';
 
+/** Same order as the extension: block comments first, so a `//` inside a block comment can't eat code. */
 export const stripGlslComments = (src: string): string =>
-    src.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+    src.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, '');
 
 export const hasMainVR = (code?: string | null): boolean =>
     !!code && /\bvoid\s+mainVR\s*\(/.test(stripGlslComments(code));
@@ -30,27 +33,33 @@ export function injectRuntimeWrappers(code: string): string {
     return processed;
 }
 
-// The extension renders through react-three-fiber, whose default tone mapping
-// makes three.js prepend `#define saturate( a ) clamp( a, 0.0, 1.0 )` to every
-// fragment shader. Bundled shaders rely on that, so provide it here too.
-const SATURATE_DEFINE = '#ifndef saturate\n#define saturate( a ) clamp( a, 0.0, 1.0 )\n#endif\n';
-
-function needsSaturate(code: string): boolean {
-    const src = stripGlslComments(code);
-    if (!/\bsaturate\s*\(/.test(src)) return false;
-    const defined = /#\s*define\s+saturate\b/.test(src) || /\b(?:float|vec[234])\s+saturate\s*\(/.test(src);
-    return !defined;
-}
+// three.js already defines a saturate macro when rendering to the screen (tone-mapping chunk)
+// but not for offscreen targets; #ifndef avoids a macro-redefinition compile error on screen.
+const SATURATE_DEFINE = '#ifndef saturate\n#define saturate(a) clamp(a, 0.0, 1.0)\n#endif';
 
 // three.js only sets float/int precision; GLSL ES 3.00 defaults sampler2D/samplerCube to lowp,
 // which some drivers (Mesa radeonsi) evaluate as fp16. Shadertoy uses highp samplers.
-const HIGHP_SAMPLERS = 'precision highp sampler2D;\nprecision highp samplerCube;\n';
+export const HIGHP_SAMPLERS = 'precision highp sampler2D;\nprecision highp samplerCube;';
 
+/**
+ * Shadertoy built-ins three.js doesn't provide (extension: shaderCompiler.ts injectShadertoyDefines):
+ * iGamepad, HW_PERFORMANCE, saturate() and highp samplers. Inserted after `#version` if present.
+ * Unlike the extension it is idempotent (the highp precision lines are added only once).
+ */
 export function injectShadertoyDefines(code: string): string {
     if (!code) return code;
-    let out = HIGHP_SAMPLERS + code;
-    if (needsSaturate(out)) out = SATURATE_DEFINE + out;
-    if (!/#define\s+HW_PERFORMANCE\b/.test(out)) out = '#define HW_PERFORMANCE 1\n' + out;
+    let out = injectGamepadUniform(code);
+    const active = stripGlslComments(out);
+    const defines: string[] = [];
+    if (!/#define\s+HW_PERFORMANCE\b/.test(active)) defines.push('#define HW_PERFORMANCE 1');
+    if (!/(?:#define\s+saturate\b|\b(?:float|vec2|vec3|vec4)\s+saturate\s*\()/.test(active)) defines.push(SATURATE_DEFINE);
+    if (!/precision\s+highp\s+sampler2D\s*;/.test(active)) defines.push(HIGHP_SAMPLERS);
+    if (defines.length > 0) {
+        const header = defines.join('\n') + '\n';
+        out = /^\s*#version\b[^\n]*\n/.test(out)
+            ? out.replace(/^(\s*#version\b[^\n]*\n)/, `$1${header}`)
+            : header + out;
+    }
     return out;
 }
 

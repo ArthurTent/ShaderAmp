@@ -75,6 +75,8 @@ export const SETTINGS_GLITCH_INTENSITY = 'settings.glitchIntensity';
 export const SETTINGS_GLITCH_IN_TRANSITIONS = 'settings.glitchInTransitions';
 /** number[] of TransitionEffect ids the random shader transition may pick; null/undefined = all. */
 export const SETTINGS_TRANSITION_POOL = 'settings.transitionPool';
+/** True once the user unticked "Show again next time" in the store review prompt. */
+export const SETTINGS_REVIEW_PROMPT_HIDDEN = 'settings.reviewPromptHidden';
 
 // MIDI settings
 export const SETTINGS_MIDI_ENABLED = 'settings.midiEnabled';

@@ -1,6 +1,6 @@
 # shaderamp
 
-Audio-reactive Shadertoy-style shader visualizer for any website — the web-library sibling of the [ShaderAmp browser extension](../../README.md). Feed it an `<audio>`/`<video>` element, a `MediaStream`, or an existing Web Audio node, and it renders the same 185 bundled shaders (plus your own) into a canvas on your page.
+Audio-reactive Shadertoy-style shader visualizer for any website — the web-library sibling of the [ShaderAmp browser extension](https://github.com/ArthurTent/ShaderAmp#readme). Feed it an `<audio>`/`<video>` element, a `MediaStream`, or an existing Web Audio node, and it renders the same 180+ bundled shaders (plus your own) into a canvas on your page.
 
 ## Install
 
@@ -74,7 +74,14 @@ For an automated check, `npm test` runs the unit tests and `npm run typecheck` t
 | `maxPixelRatio` | `2` | |
 | `speedDivider` | `25` | audio-reactivity of `iAmplifiedTime` |
 | `volumeAmplifier` | `1` | gain on the analyser branch only |
-| `fade` | `true` (0.8 s) | `false` or `{ duration }` |
+| `fade` | `true` (0.8 s) | `false` or `{ duration }` — the legacy opacity crossfade, used when `transition` is unset |
+| `transition` | unset | `true` or `{ effect, pool, duration, customShader }` — the extension's 31 shader transitions (see Transitions) |
+| `glitch` | `false` | `true` or `{ auto, size, pool, intensity, percentage, inTransitions }` — the extension's glitch layer (see Glitch) |
+| `randomize` | `false` | `true` (every 5 ± 1 s) or `{ timer, interval, variation, everyBeats }` — random shader switches, paused while a scene plays |
+| `shaderOptions` | `{}` | `{ [shaderName]: { isHidden, isOverlay } }` — extension `settings.shaderOptions`; hidden shaders leave `next`/`prev`/`random` |
+| `joystick` | `false` | `true` or `{ mappings }` — Gamepad API → `iJoystick` texture + joystick mappings |
+| `vrRenderScale` | `1` | WebXR framebuffer scale for `enterVR()` |
+| `eqApplyToOutput` | `false` | also run the audible output through the EQ (and `volumeAmplifier`) |
 | `videoTexture` | `'auto'` | `'auto'` \| `'none'` \| `HTMLVideoElement` \| URL string → `iVideo` |
 | `mouse` | `true` | pointer events on the canvas |
 | `keyboard` | `'canvas'` | `'canvas'` \| `'window'` \| `false` |
@@ -83,7 +90,7 @@ For an automated check, `npm test` runs the unit tests and `npm run typecheck` t
 | `pauseWhenHidden` | `true` | IntersectionObserver; never pauses while in PiP |
 | `scenes` | `[]` | `SceneGraph[]` registered up front (see Scenes) |
 | `midi` | `false` | `true` or `{ mappings }` — requests Web MIDI on create |
-| `trackSync` | `false` | drive `iTime` from the media element's `currentTime` — seeks/pauses keep scene `time` conditions aligned to the track |
+| `trackSync` | `false` | drive `iTime` from the media element's `currentTime`, or from positions fed with `setTrackPosition()` — seeks/pauses keep scene `time` conditions aligned to the track |
 | `amplifiedTime` | `true` | `false` → `iAmplifiedTime` mirrors `iTime`; scene `'auto'` timeSource follows whichever clock is displayed |
 | `eqGains` | all `0` | 10-band EQ in dB (31 Hz … 16 kHz, `EQ_FREQUENCIES`) on the analysed signal only (extension `settings.eqGains`) |
 | `waitForAudio` | `false` | hold `iTime`/`iAmplifiedTime`/`iFrame` at 0 until audio is detected (extension `settings.waitForAudioStart`) |
@@ -94,7 +101,7 @@ For an automated check, `npm test` runs the unit tests and `npm run typecheck` t
 | `showFps` | `false` | draw an FPS counter top-left into the image |
 | `size`, `frameLoop`, `frameRate`, `adaptiveScale`, `foreground` | — | off-DOM / `captureStream()` rendering; see the type docs |
 
-`setOptions()` changes `renderScale`, `maxPixelRatio`, `speedDivider`, `volumeAmplifier`, `eqGains`, `fade`, `trackSync`, `amplifiedTime`, `waitForAudio`, `videoTexture`, `videoFollowTime`, `soundBuffer`, `soundOutput`, `showCredits` and `showFps` live. A `renderScale` change resizes the render targets in place, without reloading the shader. An explicit `videoTexture` element (e.g. a webcam) takes precedence over a shader's own `metaData.video`.
+`setOptions()` changes `renderScale`, `maxPixelRatio`, `speedDivider`, `volumeAmplifier`, `eqGains`, `eqApplyToOutput`, `fade`, `transition`, `glitch`, `randomize`, `shaderOptions`, `vrRenderScale`, `trackSync`, `amplifiedTime`, `waitForAudio`, `videoTexture`, `videoFollowTime`, `soundBuffer`, `soundOutput`, `showCredits` and `showFps` live. A `renderScale` change resizes the render targets in place, without reloading the shader. An explicit `videoTexture` element (e.g. a webcam) takes precedence over a shader's own `metaData.video`.
 
 ### Multipass
 
@@ -111,15 +118,34 @@ amp.setCustomUniformValues(shaderName, { iFoo: 0.5 }); // stored per-shader valu
 amp.start(); amp.stop();       amp.toggleFullscreen();
 await amp.enterPictureInPicture({ mode, width, height }); // user gesture required
 await amp.exitPictureInPicture();  await amp.togglePictureInPicture();
-amp.on('ready'|'shaderchange'|'beat'|'error'|'pipenter'|'pipexit'|'scenechange'|'scenenode'|'midievent'|'clock', cb); // returns unsubscribe
+amp.setTrackPosition(seconds, { playing, rate, duration }); // external player position (with trackSync)
+await amp.loadShader(input, { transition: { effect: 'Datamosh', durationSeconds: 1 } }); // per-switch effect
+amp.setGlitch(partial); amp.triggerGlitch(modeId?, seconds?); amp.lockGlitch(modeId | null); amp.glitch;
+amp.enableJoystick(mappings); amp.setJoystickMappings(m); amp.getJoystickInputs(); amp.disableJoystick();
+await amp.enterVR(); await amp.exitVR();                // user gesture required
+amp.on('ready'|'shaderchange'|'beat'|'error'|'pipenter'|'pipexit'|'scenechange'|'scenenode'|'midievent'|'clock'|'vrenter'|'vrexit', cb); // returns unsubscribe
 amp.destroy();                 // idempotent; does not close a user-provided AudioContext
 ```
 
-Readonly: `canvas`, `root`, `currentShader`, `analyser`, `audioContext`, `isPictureInPicture`, `activeScene`, `isScenePlaying`, `isScenePaused`, `isMidiActive`. Statics: `ShaderAmp.isSupported()`, `ShaderAmp.isPictureInPictureSupported()`.
+Readonly: `canvas`, `root`, `currentShader`, `analyser`, `audioContext`, `isPictureInPicture`, `activeScene`, `isScenePlaying`, `isScenePaused`, `isSceneHeld`, `isMidiActive`, `isJoystickActive`, `isVRActive`. Statics: `ShaderAmp.isSupported()`, `ShaderAmp.isPictureInPictureSupported()`, `ShaderAmp.isVRSupported()`.
+
+### Transitions
+
+With `transition` set, shader switches use the extension's transition pass instead of the crossfade: the outgoing frame is captured once and blended into the live incoming shader. `effect` is a `TransitionEffect` (or its name, e.g. `'Datamosh'`), `'random'` picks from `pool` (default: all effects), `duration` is in seconds (default 2), and `customShader` supplies your own GLSL. Scene `transition` nodes and `loadShader(input, { transition })` override the effect for one switch; `{ effect: 'cut' }` switches instantly. Transitions are skipped while a VR session is presenting.
+
+### Glitch
+
+`glitch: true` enables the extension's glitch layer: 51 post-process modes in size tiers, auto bursts driven by bass, mids and highs, and intensity and percentage controls. Use `triggerGlitch()` for a one-shot burst and `lockGlitch(id)` to hold a mode (`null` releases it). The precedence is manual, then scene `glitch` nodes, then options. With `inTransitions`, random transitions can roll a glitch transition, and the `glitch` / `glitch:N` transition effects use the glitch pass. MIDI and joystick targets: `toggleGlitch`, `glitchIntensity`, `glitchTier`, `glitchTrigger`, `glitchSelect`, `glitchLock*`, `glitchUnlock` and `glitchMode:N`.
+
+### Gamepad & VR
+
+`iGamepad` (Shadertoy layout) is filled from the first standard pad on every frame. `joystick: true` additionally fills `iJoystick` (32×4: axes, held, just-pressed, just-released) and runs the extension's `JoystickMapping`s. These cover shader navigation, `uniform:<name>`, `mouseX`/`mouseY`/`mouseButton` emulation, overlays, scenes, glitch, `fftInject`, `speedDivider` and `volumeAmplifier`. Browsers expose a pad only after a button press on it.
+
+`enterVR()` starts an immersive WebXR session. Shaders that define `mainVR()` render per eye with head-tracked rays (`iVRMode = 1`). All other shaders play on a 16:9 cinema screen 3 m ahead, which includes overlays and glitch. The FPS/credits HUD and `foreground` are not drawn in VR.
 
 ## Scenes
 
-Scene graphs authored in the extension's scene editor (`start`/`scene`/`uniform`/`condition`/`overlay` nodes wired by `time`/`beat`/`audio`/`manual` edges) play back identically here — ticked by the render loop, driven by the shader clock, detected beats and the audio RMS level.
+Scene graphs authored in the extension's scene editor (`start`/`scene`/`uniform`/`condition`/`overlay`/`transition`/`glitch` nodes wired by `time`/`beat`/`audio`/`manual` edges) play back identically here — ticked by the render loop, driven by the shader clock, detected beats and the audio RMS level.
 
 ```ts
 // Register a scene from a .zip package exported by the extension
@@ -131,11 +157,14 @@ await amp.importScene(sceneGraphJson);
 
 await amp.playScene(scene.id, { mode: 'reset' }); // 'reset' rewinds the shader clock to 0 (use it for timeline scenes)
 await amp.advanceScene();                    // follow a 'manual' edge
-await amp.toggleScenePause();                // freeze the graph (clock keeps running)
+await amp.toggleScenePause();                // pause the transport: graph *and* shader clock freeze (extension semantics)
+await amp.toggleSceneHold();                 // hold the current node: graph freezes, clock keeps running
 await amp.seekScene(30);                     // re-evaluate at t=30s
 await amp.stopScene();
 amp.listScenes();  amp.removeScene(id);
 amp.listImportedShaders();                   // shaders that arrived via scene imports
+await amp.getSceneCredits(id);               // [{ name, author, url, license, aiDisclosure, ... }] per shader used
+const { blob, missing } = await amp.exportScene(id); // .zip the extension (and importScene) can read
 
 // Overlay layer (same feature as scene overlay nodes / overlay mappings)
 amp.setOverlay('OverlayBassRing.frag', { opacity: 0.8, blendMode: 'additive' });
@@ -153,7 +182,7 @@ amp.getMidiInputs();              // [{ id, name }]
 amp.disableMidi();
 ```
 
-Uses the extension's `MidiMapping` format (`source: { type: 'cc'|'noteon', channel, number }`, `target`, `min`, `max`, `encoderMode`, `buttonMode`, `step`, `overlayOpacity`, `overlayBlendMode`). Supported targets: `prevShader`, `nextShader`, `resetTime`, `toggleShaderFade`, `renderScale`, `speedDivider`, `volumeAmplifier`, `fftInject`, `uniform:<name>`, `selectShader:<ref>`, `sceneStop`, `sceneTogglePause`, `playScene:<id>`, `overlay:<ref>`, `overlayHide`. Note events also feed the `iMidi` texture (rows: held / just-pressed / just-released / velocity).
+Uses the extension's `MidiMapping` format (`source: { type: 'cc'|'noteon', channel, number }`, `target`, `min`, `max`, `encoderMode`, `buttonMode`, `step`, `overlayOpacity`, `overlayBlendMode`). Supported targets: `prevShader`, `nextShader`, `resetTime`, `toggleShaderFade`, `renderScale`, `speedDivider`, `volumeAmplifier`, `fftInject`, `uniform:<name>`, `selectShader:<ref>`, `sceneStop`, `sceneTogglePause`, `playScene:<id>`, `overlay:<ref>`, `overlayHide`, the glitch targets, `randomizeBeat`, `toggleRandomizeShaders`, `randomizeTime`, `randomizeVariation`, `randomizeBeatInterval`, `toggleShaderCredits`, `toggleFps`, `toggleEnableIAmplifiedTime` and `eqBand:<0-9>`. Note events also feed the `iMidi` texture (rows: held / just-pressed / just-released / velocity).
 
 ## Audio sources & CORS
 
@@ -175,7 +204,7 @@ Shaders/textures default to the CDN (`https://cdn.jsdelivr.net/npm/shaderamp@<ve
 
 ## Writing custom shaders
 
-Pass a `CustomShader` to `loadShader`: `{ code, name?, buffers?: [{ code, output, channels? }], channels?, shaderSpeed?, customUniforms? }`. Bundled shaders use the ShaderAmp dialect documented in [SHADER_PARAMETERS.md](../../SHADER_PARAMETERS.md): they declare their own uniforms (`uniform float iTime;` etc.), render with `void main()` writing `gl_FragColor`, and get `vUv * iResolution.xy` as `fragCoord`. Uniforms include `iTime`, `iAmplifiedTime`, `iTimeDelta`, `iFrameRate`, `iFrame`, `iDate`, `iAudioData`, `iSampleRate`, `iResolution`, `iVideo`, `iMouse`, `iKeyboard`, `iChannel0..3`, `iChannelResolution`, `iChannelTime`, `iTransitionOpacity`, `iMidi`, `iJoystick`, `iVRMode`.
+Pass a `CustomShader` to `loadShader`: `{ code, name?, buffers?: [{ code, output, channels? }], channels?, shaderSpeed?, customUniforms? }`. Bundled shaders use the ShaderAmp dialect documented in [SHADER_PARAMETERS.md](https://github.com/ArthurTent/ShaderAmp/blob/main/SHADER_PARAMETERS.md): they declare their own uniforms (`uniform float iTime;` etc.), render with `void main()` writing `gl_FragColor`, and get `vUv * iResolution.xy` as `fragCoord`. Uniforms include `iTime`, `iAmplifiedTime`, `iTimeDelta`, `iFrameRate`, `iFrame`, `iDate`, `iAudioData`, `iSampleRate`, `iResolution`, `iVideo`, `iMouse`, `iKeyboard`, `iChannel0..3`, `iChannelResolution`, `iChannelTime`, `iTransitionOpacity`, `iMidi`, `iJoystick`, `iGamepad`, `iVRMode`.
 
 ## Licenses
 
@@ -184,4 +213,12 @@ Pass a `CustomShader` to `loadShader`: `{ code, name?, buffers?: [{ code, output
 
 ## Limitations
 
-No VR rendering (`mainVR` shaders still run flat), no joystick, no webcam/screen capture of its own (pass a `<video>` as `videoTexture`), bundled `media/*.mp4` videos not shipped. Extension-only MIDI targets tied to settings storage (`randomize*`, `toggleWebcam`, `eqBand:*`, …) are ignored.
+- The library has no webcam or screen capture of its own; pass a `<video>` as `videoTexture`. The bundled `media/*.mp4` videos are not shipped.
+- MIDI targets tied to host capture (`toggleWebcam`, `toggleWebcamAudio`, `toggleDisplayCapture`, `toggleTabTitle`) are ignored.
+- There is no Shadertoy import or converter; bring `CustomShader`/`ShaderObject` JSON instead.
+
+Intentional differences from the extension:
+- Float buffers fall back to HalfFloat where float render targets are missing.
+- The mouse maps against the canvas rectangle.
+
+`test/extensionSync.test.ts` checks that the verbatim ports (transitions, glitch, track sync, VR, gamepad, credits and more) still match the extension sources.

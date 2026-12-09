@@ -1921,7 +1921,11 @@ export const AnalyzerMesh = ({
                 }
             );
         }
-        const glitchNeeded = compositeTransition && !!glitchPass && glitchPass.isVisuallyActive();
+        // An idle pass skips render(), so its output (and lastFftEnvelope, which
+        // isVisuallyActive() reads) is stale: showing it would freeze the last glitch
+        // frame, e.g. after releasing a lock with auto glitch off.
+        const glitchNeeded =
+            compositeTransition && !!glitchPass && !glitchPass.isIdle() && glitchPass.isVisuallyActive();
         if (glitchNeeded !== glitchLayerShownRef.current) {
             glitchLayerShownRef.current = glitchNeeded;
             setGlitchLayerShown(glitchNeeded);

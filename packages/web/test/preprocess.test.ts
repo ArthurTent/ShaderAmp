@@ -9,7 +9,11 @@ void main() {
 
 describe('stripGlslComments', () => {
     it('strips line and block comments', () => {
-        expect(stripGlslComments('a // b\n/* c */d')).toBe('a \nd');
+        expect(stripGlslComments('a // b\n/* c */d')).toBe('a \n d');
+    });
+
+    it('strips block comments first (a // inside a block comment does not eat code)', () => {
+        expect(stripGlslComments('/* http://x */ float y;')).toBe('  float y;');
     });
 });
 
@@ -22,26 +26,34 @@ describe('hasMainVR', () => {
 });
 
 describe('injectShadertoyDefines', () => {
-    it('prepends HW_PERFORMANCE once', () => {
+    it('prepends HW_PERFORMANCE, saturate and highp samplers once', () => {
         const out = injectShadertoyDefines(simpleShader);
-        expect(out.startsWith('#define HW_PERFORMANCE 1\n')).toBe(true);
+        expect(out.startsWith('#define HW_PERFORMANCE 1\n#ifndef saturate\n')).toBe(true);
+        expect(out).toContain('precision highp sampler2D;\nprecision highp samplerCube;\n');
         expect(injectShadertoyDefines(out)).toBe(out);
     });
 
-    it('defines saturate() when a shader uses it without defining it (like three.js tone mapping)', () => {
+    it('defines saturate() unless the shader defines it (like the extension, also for offscreen passes)', () => {
         const code = 'void main() { gl_FragColor = vec4(saturate(2.0)); }';
-        const out = injectShadertoyDefines(code);
-        expect(out).toContain('#define saturate( a ) clamp( a, 0.0, 1.0 )');
-        expect(injectShadertoyDefines(out)).toBe(out);
-    });
-
-    it('leaves shaders alone that define saturate themselves or only mention it in comments', () => {
+        expect(injectShadertoyDefines(code)).toContain('#define saturate(a) clamp(a, 0.0, 1.0)');
         const fn = 'float saturate(float x) { return clamp(x, 0.0, 1.0); }\nvoid main() { gl_FragColor = vec4(saturate(2.0)); }';
         expect(injectShadertoyDefines(fn)).not.toContain('#define saturate');
         const macro = '#define saturate(a) clamp(a, 0.0, 1.0)\nvoid main() { gl_FragColor = vec4(saturate(2.0)); }';
         expect(injectShadertoyDefines(macro)).not.toContain('#ifndef saturate');
-        const comment = '// saturate(x) would be nice\nvoid main() { gl_FragColor = vec4(1.0); }';
-        expect(injectShadertoyDefines(comment)).not.toContain('saturate( a )');
+        const commented = '//#define saturate(a) clamp(a, 0.0, 1.0)\nvoid main() { gl_FragColor = vec4(1.0); }';
+        expect(injectShadertoyDefines(commented)).toContain('#ifndef saturate');
+    });
+
+    it('inserts after #version', () => {
+        const out = injectShadertoyDefines('#version 300 es\nvoid main() {}');
+        expect(out.startsWith('#version 300 es\n#define HW_PERFORMANCE 1\n')).toBe(true);
+    });
+
+    it('injects the iGamepad struct when used and not declared', () => {
+        const out = injectShadertoyDefines('void main() { gl_FragColor = iGamepad.stick[0]; }');
+        expect(out).toContain('uniform ShaderAmpGamepad iGamepad;');
+        expect(injectShadertoyDefines(out).match(/uniform ShaderAmpGamepad iGamepad;/g)?.length).toBe(1);
+        expect(injectShadertoyDefines(simpleShader)).not.toContain('iGamepad');
     });
 });
 

@@ -1,3 +1,4 @@
+import { resizeRenderTargetPreserving } from '../render/renderTargetResize';
 import {
     AdditiveBlending,
     ClampToEdgeWrapping,
@@ -588,9 +589,15 @@ export class ShaderProgram {
         target.value = def ? toUniformValue(def, value) : value;
     }
 
-    resize(width: number, height: number): void {
+    /**
+     * Resize the buffer targets. With a renderer the contents are kept 1:1 (like Shadertoy and
+     * the extension), so feedback buffers / simulations survive a resize or renderScale change.
+     */
+    resize(width: number, height: number, renderer?: WebGLRenderer): void {
+        const w = Math.max(1, width);
+        const h = Math.max(1, height);
         for (const r of this.runtimes) {
-            r?.targets.forEach((t) => t.setSize(Math.max(1, width), Math.max(1, height)));
+            r?.targets.forEach((t) => (renderer ? resizeRenderTargetPreserving(renderer, t, w, h) : t.setSize(w, h)));
         }
     }
 
